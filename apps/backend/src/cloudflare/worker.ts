@@ -53,23 +53,30 @@ export default {
       await pool.end()
     }
   },
-  async scheduled(_event: ScheduledController, env: Env): Promise<void> {
+  async scheduled(event: ScheduledController, env: Env): Promise<void> {
     const config = validateEnvironment(env)
-    if (env.CMS_SESSION_ENABLED === 'true') {
-      const cleanupPool = poolFor(env)
-      try { await withDatabasePool(cleanupPool, async () => {
-        await query('DELETE FROM cms_login_flows WHERE state_hash IN (SELECT state_hash FROM cms_login_flows WHERE expires_at < now() LIMIT 100)')
-        await query("DELETE FROM cms_browser_sessions WHERE id_hash IN (SELECT id_hash FROM cms_browser_sessions WHERE remembered_until < now() LIMIT 100)")
-      }) } finally { await cleanupPool.end() }
+    const deliver = config.DELIVERY_ENABLED === 'true'
+    // Session reads enforce expiry. Only physical deletion waits for the next quarter hour.
+    const cleanup = env.CMS_SESSION_ENABLED === 'true' && new Date(event.scheduledTime).getUTCMinutes() % 15 === 0
+    if (!deliver && !cleanup) return
+    if (deliver && (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL || !env.JWT_SECRET)) {
+      throw new Error('Delivery secrets are required before activation')
     }
-    if (config.DELIVERY_ENABLED !== 'true') return
-    if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL || !env.JWT_SECRET) throw new Error('Delivery secrets are required before activation')
+
     const pool = poolFor(env)
     try {
-      await withRuntimeEnvironment(config, () => withDatabasePool(pool, () => new NewsletterDeliveryWorker({
-        port: 8787, corsOrigin: env.BACKEND_CORS_ORIGIN, workerId: `cloudflare-${crypto.randomUUID()}`,
-        workerPollIntervalMs: 60_000, workerBatchSize: 1,
-      }, getSupabaseClient()).runOnce()), env.SMZ_AUTH)
+      await withRuntimeEnvironment(config, () => withDatabasePool(pool, async () => {
+        if (cleanup) {
+          await query('DELETE FROM cms_login_flows WHERE state_hash IN (SELECT state_hash FROM cms_login_flows WHERE expires_at < now() LIMIT 100)')
+          await query("DELETE FROM cms_browser_sessions WHERE id_hash IN (SELECT id_hash FROM cms_browser_sessions WHERE remembered_until < now() LIMIT 100)")
+        }
+        if (deliver) {
+          await new NewsletterDeliveryWorker({
+            port: 8787, corsOrigin: env.BACKEND_CORS_ORIGIN, workerId: `cloudflare-${crypto.randomUUID()}`,
+            workerPollIntervalMs: 60_000, workerBatchSize: 1,
+          }, getSupabaseClient()).runOnce()
+        }
+      }), env.SMZ_AUTH)
     } finally { await pool.end() }
   },
 }

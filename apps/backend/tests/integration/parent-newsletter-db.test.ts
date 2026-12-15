@@ -3,6 +3,8 @@ import { parseHTML } from 'linkedom'
 import { afterEach, expect, it, vi } from 'vitest'
 import '#/env'
 import { withTransaction } from '#/lib/db'
+import { analyticsAggregator } from '#/services/analyticsAggregator'
+import { from } from '#/lib/query'
 import { adminService } from '#/services/adminService'
 import { withIdentityDirectory, type IdentityContext } from '#/services/identityDirectory'
 import { newsletterDeliveryService as delivery } from '#/services/newsletterDeliveryService'
@@ -19,10 +21,14 @@ const classes = ['A', 'B']
 const identity: IdentityContext = {
   sessionId: 'fixture',
   directory: async () => ({
-    people: classes.map(id => ({ id, kind: 'student', displayName: id })),
+    people: [...classes.map(id => ({ id, kind: 'student' as const, displayName: id })),
+      { id: parentId, kind: 'adult', displayName: 'Parent' }],
     families: families.map(id => ({ id, code: id, displayName: id })),
     classes: classes.map(id => ({ id, code: id, displayName: id })),
-    familyMemberships: families.map((familyId, i) => ({ familyId, personId: classes[i], relationship: 'child' })),
+    familyMemberships: families.flatMap((familyId, i) => [
+      { familyId, personId: classes[i], relationship: 'child' as const },
+      { familyId, personId: parentId, relationship: 'guardian' as const },
+    ]),
     classMemberships: classes.map(id => ({ classId: id, personId: id, relationship: 'student' })),
   }),
   contacts: async () => [{
@@ -33,7 +39,9 @@ const identity: IdentityContext = {
 const local = /^postgres(?:ql)?:\/\/[^/]*@(localhost|127\.0\.0\.1):55440\/email_cms$/.test(process.env.DATABASE_URL ?? '')
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 
-it.skipIf(!local || process.env.RUN_RESEND_DB_TESTS !== 'true')('publishes, merges, delivers and tracks one parent journey across two families', async () => {
+const databaseTest = it.skipIf(!local || process.env.RUN_RESEND_DB_TESTS !== 'true')
+
+databaseTest('publishes, merges, delivers and tracks one parent journey across two families', async () => {
   const send = vi.fn(async (_url: string, _options: RequestInit) => Response.json({ id: 'resend-fixture' }))
   vi.stubGlobal('fetch', send)
   vi.stubEnv('DELIVERY_ENABLED', 'true')
@@ -65,6 +73,8 @@ it.skipIf(!local || process.env.RUN_RESEND_DB_TESTS !== 'true')('publishes, merg
     const [batch] = await delivery.listBatchesForNewsletter(newsletterId)
     const done = await delivery.processQueuedBatch(batch.id)
     const [recipient] = await delivery.listBatchRecipients(batch.id)
+    expect(recipient.preparedPayload?.renderedBody).toContain('General')
+    expect((await delivery.listBatchRecipients(batch.id, false))[0].preparedPayload).toBeNull()
     expect(recipient.preparationFindings).toEqual([])
     expect(recipient.failureReason).toBeNull()
     expect(done).toMatchObject({ state: 'completed', sentRecipients: 1 })
@@ -99,6 +109,46 @@ it.skipIf(!local || process.env.RUN_RESEND_DB_TESTS !== 'true')('publishes, merg
       session_id: randomUUID(), metadata: { journey_correlation_id: journey } }, viewer)
     const events = await db.query("SELECT event_type FROM analytics_events WHERE newsletter_id=$1 AND metadata->>'journey_correlation_id'=$2", [newsletterId, journey])
     expect(events.rows.map(row => row.event_type).sort()).toEqual(['email_open', 'link_click', 'page_view'])
+    expect(await analyticsAggregator.getNewsletterMetrics(newsletterId, 'A', 'cms')).toMatchObject({
+      sentRecipients: 1, openRate: 100, clickRate: 100, totalViews: 1,
+    })
+    const projected = await from('newsletter_delivery_batch_recipients').update({ send_status: 'sent' })
+      .eq('id', recipient.id).select('id').single()
+    expect(projected.data).toEqual({ id: recipient.id })
+    throw rollback
+  })).catch(error => { if (error !== rollback) throw error })
+})
+
+databaseTest('bounds class and school trend queries across twelve editions and keeps recipient counts separate', async () => {
+  const rollback = new Error('rollback synthetic trends')
+  await withIdentityDirectory(identity, () => withTransaction(async db => {
+    // Shadow local history so the trend always selects the same twelve editions.
+    for (const table of ['newsletters', 'newsletter_delivery_batches', 'newsletter_delivery_batch_recipients', 'analytics_events']) {
+      await db.query(`CREATE TEMP TABLE ${table} (LIKE public.${table} INCLUDING DEFAULTS) ON COMMIT DROP`)
+    }
+    await db.query(`INSERT INTO newsletters (week_number, release_date)
+      SELECT '2026-W' || lpad(i::text, 2, '0'), CURRENT_DATE + i FROM generate_series(1,12) AS i`)
+    await db.query(`INSERT INTO newsletter_delivery_batches (newsletter_id, pinned_newsletter_revision_id)
+      SELECT id, 'revision' FROM newsletters`)
+    await db.query(`INSERT INTO newsletter_delivery_batch_recipients
+      (batch_id, family_id, parent_id, send_status, journey_correlation_id)
+      SELECT id, $1, parent, 'sent', gen_random_uuid()::text FROM newsletter_delivery_batches
+      CROSS JOIN (VALUES ($2::uuid), (gen_random_uuid())) AS audience(parent)`, [families[0], parentId])
+    await db.query(`INSERT INTO analytics_events (newsletter_id, user_id, event_type, metadata)
+      SELECT id, $1, 'email_open', '{"source":"email_open"}' FROM newsletters WHERE week_number = '2026-W01'`, [parentId])
+
+    const queries = vi.spyOn(db, 'query')
+    try {
+      const school = await analyticsAggregator.getTrendStats(12, undefined, 'cms')
+      expect(school).toHaveLength(12)
+      expect(school[0]).toMatchObject({ name: '2026-W01', openRate: 50 })
+      expect(queries.mock.calls.length).toBeLessThanOrEqual(8)
+      queries.mockClear()
+      const scoped = await analyticsAggregator.getTrendStats(12, 'A', 'cms')
+      expect(scoped[0]).toMatchObject({ name: '2026-W01', openRate: 100 })
+      expect(scoped[11]).toMatchObject({ name: '2026-W12', openRate: 0 })
+      expect(queries.mock.calls.length).toBeLessThanOrEqual(9)
+    } finally { queries.mockRestore() }
     throw rollback
   })).catch(error => { if (error !== rollback) throw error })
 })

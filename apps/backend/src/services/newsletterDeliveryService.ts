@@ -659,7 +659,7 @@ class NewsletterDeliveryService {
     try {
       const { data: recipients, error: recipientError } = await supabase
         .from('newsletter_delivery_batch_recipients')
-        .select('*')
+        .select('id, family_id, parent_id, parent_email, send_status, journey_correlation_id')
         .eq('batch_id', batch.id)
         .eq('eligibility_status', 'eligible')
       if (recipientError) {
@@ -1003,11 +1003,14 @@ class NewsletterDeliveryService {
     return (data ?? []).map((row) => mapBatchRow(row as NewsletterDeliveryBatchRow))
   }
 
-  async listBatchRecipients(batchId: string): Promise<NewsletterDeliveryRecipient[]> {
+  async listBatchRecipients(batchId: string, includePayload = true): Promise<NewsletterDeliveryRecipient[]> {
     const supabase = getSupabaseClient()
     const { data, error } = await supabase
       .from('newsletter_delivery_batch_recipients')
-      .select('*')
+      .select(`id, batch_id, family_id, parent_id, parent_email, guardian_email,
+        eligibility_status, preparation_status, send_status, failure_reason, preparation_findings,
+        journey_correlation_id, provider_message_id, provider_error, last_attempted_at, sent_at,
+        created_at, updated_at${includePayload ? ', prepared_payload' : ''}`)
       .eq('batch_id', batchId)
       .order('created_at', { ascending: true })
     if (error) {

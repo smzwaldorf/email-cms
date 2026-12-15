@@ -72,6 +72,36 @@ describe('newsletter trends', () => {
       { name: '2026-W02', openRate: 0, clickRate: 0, uniqueOpenCount: 0, uniqueClickCount: 0, avgTimeSpent: 0 },
     ]))
   })
+  it('resolves a class once and keeps events and resends separate across twelve editions', async () => {
+    const store = holder.store!
+    store.rows('newsletters').length = 0
+    for (let i = 0; i < 12; i++) {
+      const newsletter_id = 'issue-' + i
+      store.rows('newsletters').push({ id: newsletter_id, week_number: 'Week ' + i })
+      store.rows('newsletter_delivery_batches').push({ id: 'b' + i, newsletter_id })
+      store.rows('newsletter_delivery_batch_recipients').push(
+        { batch_id: 'b' + i, parent_id: 'p1', send_status: 'sent' },
+        { batch_id: 'b' + i, parent_id: 'p2', send_status: 'sent' })
+      store.rows('analytics_events').push(
+        { newsletter_id, user_id: 'p1', event_type: 'session_end', metadata: { time_spent_seconds: 10 + i } },
+        { newsletter_id, user_id: 'p2', event_type: 'session_end', metadata: { time_spent_seconds: 200 } },
+        { newsletter_id, user_id: 'p2', event_type: 'email_open', metadata: { source: 'email_open' } })
+    }
+    store.rows('analytics_events').push({ newsletter_id: 'issue-0', user_id: 'p1', event_type: 'email_open', metadata: { source: 'email_open' } })
+    const lookup = vi.spyOn(analyticsAggregator, 'getUsersInClass').mockResolvedValue(['p1'])
+    const reads = vi.spyOn(store, 'from')
+    try {
+      const trend = await analyticsAggregator.getTrendStats(12, 'Class A', 'cms')
+      expect(trend).toHaveLength(12)
+      expect(trend.find(point => point.name === 'Week 0')).toMatchObject({ openRate: 100, avgTimeSpent: 10 })
+      expect(trend.find(point => point.name === 'Week 1')).toMatchObject({ openRate: 0, avgTimeSpent: 11 })
+      expect(lookup).toHaveBeenCalledOnce()
+      expect(reads.mock.calls.length).toBeLessThanOrEqual(8)
+      lookup.mockResolvedValue([])
+      const empty = await analyticsAggregator.getTrendStats(12, 'Empty', 'cms')
+      expect(empty.every(point => point.openRate === null && point.avgTimeSpent === 0)).toBe(true)
+    } finally { lookup.mockRestore() }
+  })
   it('uses the selected tracker for every newsletter', async () => {
     holder.store!.rows('newsletters').push({ id: 'n1', week_number: '2026-W01' })
     holder.store!.rows('newsletter_delivery_batches').push({ id: 'b1', newsletter_id: 'n1' })

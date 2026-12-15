@@ -91,6 +91,12 @@ describe('teacher analytics boundary', () => {
     expect(stats[0]).toMatchObject({ id: 'aA', views: 1, uniqueViews: 1 })
     expect(reads).not.toContain('analytics_snapshots')
   })
+  it('keeps both article and parent restrictions in batched newsletter metrics', async () => {
+    tables.newsletter_delivery_batches = [{ id: 'b1', newsletter_id: 'n1' }]
+    tables.newsletter_delivery_batch_recipients = ['pA', 'pB'].map(parent_id => ({ batch_id: 'b1', parent_id, send_status: 'sent' }))
+    const data = await run('getNewsletterMetrics', ['n1'], () => analyticsAggregator.getNewsletterMetrics('n1', undefined, 'cms'))
+    expect(data).toMatchObject({ totalViews: 1, sentRecipients: 1, emailMetricsAvailable: true })
+  })
   it('restricts class engagement and reader identities, including sibling names', async () => {
     const engagement = await run('getClassEngagement', ['n1'], () => analyticsAggregator.getClassEngagement('n1'))
     expect(engagement).toEqual([expect.objectContaining({ className: 'Class A', activeUsers: 1, totalUsers: 1 })])

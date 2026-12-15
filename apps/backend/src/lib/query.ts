@@ -514,7 +514,7 @@ export class QueryBuilder<T = unknown> {
           ? `DO UPDATE SET ${changes.map(column => `${quoteIdent(column)} = EXCLUDED.${quoteIdent(column)}`).join(', ')}`
           : 'DO NOTHING'}`
         : ''
-      sql = `INSERT INTO ${table} (${columns.map(quoteIdent).join(', ')}) VALUES ${valueGroups.join(', ')} ${conflict} ${this.returning ? 'RETURNING *' : ''}`
+      sql = `INSERT INTO ${table} (${columns.map(quoteIdent).join(', ')}) VALUES ${valueGroups.join(', ')} ${conflict}`
     } else if (this.mutation.type === 'update') {
       const record = this.mutation.payload as Record<string, unknown>
       const assignments = Object.entries(record).map(([column, value]) => {
@@ -522,12 +522,18 @@ export class QueryBuilder<T = unknown> {
         return `${quoteIdent(column)} = $${values.length}`
       })
       const where = buildWhere(this.tableName, this.filters, values)
-      sql = `UPDATE ${table} SET ${assignments.join(', ')} ${where} ${this.returning ? 'RETURNING *' : ''}`
+      sql = `UPDATE ${table} SET ${assignments.join(', ')} ${where}`
     } else {
       const where = buildWhere(this.tableName, this.filters, values)
-      sql = `DELETE FROM ${table} ${where} ${this.returning ? 'RETURNING *' : ''}`
+      sql = `DELETE FROM ${table} ${where}`
     }
 
+    if (this.returning) {
+      const { columns, embeds } = this.selectSpec
+      // Relation projections need a join. Preserve the existing base row for those callers.
+      const projection = embeds.length || columns.includes('*') ? '*' : columns.map(quoteIdent).join(', ')
+      sql += ` RETURNING ${projection}`
+    }
     const result = await query(sql, values)
     return this.finalize((result.rows as T[]) ?? [], result.rowCount)
   }

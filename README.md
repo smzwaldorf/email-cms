@@ -43,7 +43,21 @@ Publishing queues work. A recipient marked `sent` has a Resend email ID. Only a 
 To exercise publication, personalized HTML, signed links, reader permissions and analytics against a disposable local database with the current schema, set `DATABASE_URL` to the local `email_cms` database on port 55440 and run the following. The journey test rolls back its records and stubs Auth and the outbound HTTP request.
 
 ```bash
-RUN_RESEND_DB_TESTS=true npm run test -w @email-cms/backend -- parent-newsletter-db resend-webhook-db
+RUN_RESEND_DB_TESTS=true npm run test -w @email-cms/backend -- parent-newsletter-db resend-webhook-db scheduled-cleanup-db
+```
+
+### Database maintenance
+
+The delivery worker checks for queued mail every minute. At quarter hours it also removes up to 100 expired login flows and 100 expired sessions using the same pool. Session reads enforce expiry immediately.
+
+Fresh databases omit the two retired Kit merge indexes. For existing databases, check the last statistics reset and observe index usage through a representative newsletter cycle in each environment. The optional [index cleanup](db/maintenance/retire-kit-indexes.sql) runs separately from deployment and aborts if either index has recorded scans. It retains all recipient history.
+
+```sql
+SELECT d.stats_reset, i.indexrelname, i.idx_scan, pg_size_pretty(pg_relation_size(i.indexrelid)) AS size
+FROM pg_stat_user_indexes i CROSS JOIN pg_stat_database d
+WHERE d.datname = current_database() AND i.schemaname = 'public'
+  AND i.relname = 'newsletter_delivery_batch_recipients'
+  AND i.indexrelname IN ('idx_delivery_recipients_kit_merge_fingerprint', 'idx_delivery_recipients_kit_merge_status');
 ```
 
 ## Repeatable newsletter demo

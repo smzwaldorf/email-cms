@@ -1785,7 +1785,7 @@ class AdminService {
   }
 
   async fetchNewsletterDeliveryRecipients(batchId: string): Promise<NewsletterDeliveryRecipientSummary[]> {
-    const recipients = await newsletterDeliveryService.listBatchRecipients(batchId)
+    const recipients = await newsletterDeliveryService.listBatchRecipients(batchId, false)
     return recipients.map((recipient) => ({
       id: recipient.id,
       familyId: recipient.familyId,

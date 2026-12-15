@@ -396,7 +396,7 @@ describe('AdminService', () => {
 
       const result = await adminService.fetchNewsletterDeliveryRecipients('batch-1')
 
-      expect(mockListBatchRecipients).toHaveBeenCalledWith('batch-1')
+      expect(mockListBatchRecipients).toHaveBeenCalledWith('batch-1', false)
       expect(result[0]).toEqual(expect.objectContaining({
         id: 'recipient-1',
         familyId: 'family-1',

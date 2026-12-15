@@ -100,6 +100,101 @@ export interface ArticleReader {
     viewCount: number;
 }
 
+function editionTotals() {
+  return {
+    sent: new Set<string>(), delivered: new Set<string>(),
+    opens: new Set<string>(), clicks: new Set<string>(),
+    views: 0, seconds: 0, timedSessions: 0,
+  }
+}
+
+function summarize(totals: ReturnType<typeof editionTotals>, tracker: 'resend' | 'cms'): AnalyticsMetrics {
+  const audience = tracker === 'resend' ? totals.delivered : totals.sent
+  const uniqueOpenCount = [...totals.opens].filter(id => audience.has(id)).length
+  const uniqueClickCount = [...totals.clicks].filter(id => audience.has(id)).length
+  return {
+    sentRecipients: totals.sent.size, deliveredRecipients: totals.delivered.size,
+    emailMetricsAvailable: audience.size > 0,
+    uniqueOpenCount, uniqueClickCount,
+    openRate: audience.size ? (uniqueOpenCount / audience.size) * 100 : 0,
+    clickRate: audience.size ? (uniqueClickCount / audience.size) * 100 : 0,
+    totalViews: totals.views,
+    avgTimeSpent: totals.timedSessions ? Math.round(totals.seconds / totals.timedSessions) : 0,
+  }
+}
+
+// Each event type gets one scoped query across all editions. The teacher client
+// applies article restrictions to reader events and user restrictions to all events.
+async function newsletterMetrics(
+  ids: string[], className: string | undefined, tracker: 'resend' | 'cms',
+): Promise<Map<string, AnalyticsMetrics>> {
+  const client = getAnalyticsClient()
+  const byEdition = new Map(ids.map(id => [id, editionTotals()]))
+  const results = new Map<string, AnalyticsMetrics>()
+  if (!ids.length) return results
+
+  try {
+    const users = className ? await analyticsAggregator.getUsersInClass(className) : undefined
+    if (users && !users.length) return results
+
+    const batches = await client.from('newsletter_delivery_batches').select('id, newsletter_id').in('newsletter_id', ids)
+    if (batches.error) throw batches.error
+    const editions = new Map(batches.data.map(row => [row.id, row.newsletter_id]))
+    if (editions.size) {
+      const sent = client.from('newsletter_delivery_batch_recipients')
+        .select('batch_id, parent_id').in('batch_id', [...editions.keys()]).eq('send_status', 'sent')
+      if (users) sent.in('parent_id', users)
+      const { data, error } = await sent
+      if (error) throw error
+      for (const row of data) {
+        const id = editions.get(row.batch_id)
+        if (id && row.parent_id) byEdition.get(id)?.sent.add(row.parent_id)
+      }
+    }
+
+    const events = async (type: string, columns: string, source?: string) => {
+      const request = client.from('analytics_events').select(columns)
+        .in('newsletter_id', ids).eq('event_type', type)
+      if (users) request.in('user_id', users)
+      if (source) request.eq('metadata->>source', source)
+      const { data, error } = await request
+      if (error) throw error
+      return data
+    }
+
+    const resend = tracker === 'resend'
+    for (const [key, type, source] of [
+      ['delivered', 'email_delivered', 'resend'],
+      ['opens', 'email_open', resend ? 'resend' : 'email_open'],
+      ['clicks', resend ? 'email_click' : 'link_click', resend ? 'resend' : 'email_click'],
+    ] as const) {
+      const filterProxies = resend && key !== 'delivered'
+      const columns = filterProxies ? 'newsletter_id, user_id, metadata' : 'newsletter_id, user_id'
+      for (const row of await events(type, columns, source)) {
+        if (!row.newsletter_id || !row.user_id) continue
+        if (filterProxies && row.metadata?.qualification === 'automated_or_proxy') continue
+        byEdition.get(row.newsletter_id)?.[key].add(row.user_id)
+      }
+    }
+    for (const row of await events('page_view', 'newsletter_id')) {
+      const totals = row.newsletter_id && byEdition.get(row.newsletter_id)
+      if (totals) totals.views++
+    }
+    for (const row of await events('session_end', 'newsletter_id, metadata')) {
+      const totals = row.newsletter_id && byEdition.get(row.newsletter_id)
+      const seconds = Number(row.metadata?.time_spent_seconds)
+      if (totals && Number.isFinite(seconds) && seconds > 0) {
+        totals.seconds += seconds
+        totals.timedSessions++
+      }
+    }
+    for (const [id, totals] of byEdition) results.set(id, summarize(totals, tracker))
+  } catch (error) {
+    console.error('[Analytics] Newsletter metrics unavailable', error)
+  }
+  return results
+}
+
 /**
  * Service for aggregating raw analytics events into snapshots and calculating metrics.
  */
@@ -244,189 +339,9 @@ export const analyticsAggregator = {
     }
   },
 
-  /**
-   * Calculates metrics for a specific newsletter.
-   * Computes Open Rate and Click Rate.
-   */
   async getNewsletterMetrics(newsletterId: string, className?: string, tracker: 'resend' | 'cms' = 'resend'): Promise<AnalyticsMetrics> {
-    const supabase = getAnalyticsClient();
-    const QUERY_TIMEOUT_MS = 30000; // Increased to 30s for cold DB recovery
-    
-    // Helper to create a timeout promise
-    const createTimeout = (ms: number) => new Promise((_, reject) => 
-      setTimeout(() => reject(new Error(`Query timeout after ${ms}ms`)), ms)
-    );
-    
-    try {
-      // 1. Get Unique Opens
-      let openEventsQuery = supabase
-        .from('analytics_events')
-        .select('user_id, metadata')
-        .eq('newsletter_id', newsletterId)
-        .eq('event_type', 'email_open')
-        .eq('metadata->>source', tracker === 'resend' ? 'resend' : 'email_open');
-
-      if (className) {
-           const classUsers = await this.getUsersInClass(className);
-           if (classUsers.length > 0) {
-               openEventsQuery = openEventsQuery.in('user_id', classUsers);
-           } else {
-               // Class has no users or not found, return 0 metrics
-               return { openRate: 0, clickRate: 0, avgTimeSpent: 0, totalViews: 0, emailMetricsAvailable: false, sentRecipients: 0 };
-           }
-      }
-      
-      const openResult = await Promise.race([
-        openEventsQuery,
-        createTimeout(QUERY_TIMEOUT_MS)
-      ]) as { data: { user_id: string; metadata?: Record<string, unknown> }[] | null; error: Error | null };
-      
-      if (openResult.error) {
-        console.error('[Analytics] Error fetching open events:', openResult.error);
-        throw openResult.error;
-      }
-      const openUsers = new Set(openResult.data?.filter(e => tracker === 'cms' || e.metadata?.qualification !== 'automated_or_proxy').map(e => e.user_id));
-
-      // 2. Get Unique Clicks
-      let clickEventsQuery = supabase
-        .from('analytics_events')
-        .select('user_id, metadata')
-        .eq('newsletter_id', newsletterId)
-        .eq('event_type', tracker === 'resend' ? 'email_click' : 'link_click')
-        .eq('metadata->>source', tracker === 'resend' ? 'resend' : 'email_click');
-        
-      if (className) {
-           const classUsers = await this.getUsersInClass(className);
-           if (classUsers.length > 0) {
-               clickEventsQuery = clickEventsQuery.in('user_id', classUsers);
-           }
-      }
-      
-      const clickResult = await Promise.race([
-        clickEventsQuery,
-        createTimeout(QUERY_TIMEOUT_MS)
-      ]) as { data: { user_id: string; metadata?: Record<string, unknown> }[] | null; error: Error | null };
-      
-      if (clickResult.error) {
-        console.error('[Analytics] Error fetching click events:', clickResult.error);
-        throw clickResult.error;
-      }
-      
-      const clickUsers = new Set(clickResult.data?.filter(e => tracker === 'cms' || e.metadata?.qualification !== 'automated_or_proxy').map(e => e.user_id));
-
-      // 3. Get Total Views (Page Views)
-      let viewEventsQuery = supabase
-        .from('analytics_events')
-        .select('metadata')
-        .eq('newsletter_id', newsletterId)
-        .eq('event_type', 'page_view');
-
-      if (className) {
-           const classUsers = await this.getUsersInClass(className);
-           if (classUsers.length > 0) {
-               viewEventsQuery = viewEventsQuery.in('user_id', classUsers);
-           }
-      }
-
-      const viewResult = await Promise.race([
-        viewEventsQuery,
-        createTimeout(QUERY_TIMEOUT_MS)
-      ]) as { data: { metadata: Record<string, unknown> | null }[] | null; error: Error | null };
-      
-      if (viewResult.error) {
-        console.error('[Analytics] Error fetching view count:', viewResult.error);
-        throw viewResult.error;
-      }
-      
-      const totalViews = viewResult.data?.length || 0;
-
-      // 4. Calculate Avg Time Spent from session_end payloads
-      let sessionEventsQuery = supabase
-        .from('analytics_events')
-        .select('metadata')
-        .eq('newsletter_id', newsletterId)
-        .eq('event_type', 'session_end');
-
-      if (className) {
-           const classUsers = await this.getUsersInClass(className);
-           if (classUsers.length > 0) {
-               sessionEventsQuery = sessionEventsQuery.in('user_id', classUsers);
-           }
-      }
-
-      const sessionResult = await Promise.race([
-        sessionEventsQuery,
-        createTimeout(QUERY_TIMEOUT_MS)
-      ]) as { data: { metadata: Record<string, unknown> | null }[] | null; error: Error | null };
-
-      if (sessionResult.error) {
-        console.error('[Analytics] Error fetching session durations:', sessionResult.error);
-        throw sessionResult.error;
-      }
-
-      let totalTimeSeconds = 0;
-      let timedSessionCount = 0;
-      sessionResult.data?.forEach(row => {
-          if (row.metadata?.time_spent_seconds) {
-              totalTimeSeconds += Number(row.metadata.time_spent_seconds);
-              timedSessionCount++;
-          }
-      });
-      
-      const avgTimeSpent = timedSessionCount > 0 ? Math.round(totalTimeSeconds / timedSessionCount) : 0;
-
-      // Count distinct recipients accepted by the provider, including resends only once.
-      const batches = await supabase.from('newsletter_delivery_batches').select('id').eq('newsletter_id', newsletterId);
-      if (batches.error) throw batches.error;
-      const batchIds = (batches.data ?? []).map(row => row.id);
-      let sentUsers = new Set<string>();
-      if (batchIds.length) {
-        const recipients = await supabase.from('newsletter_delivery_batch_recipients').select('parent_id').in('batch_id', batchIds).eq('send_status', 'sent');
-        if (recipients.error) throw recipients.error;
-        sentUsers = new Set((recipients.data ?? []).map(row => row.parent_id).filter((id): id is string => !!id));
-      }
-      if (className) {
-        const classUsers = new Set(await this.getUsersInClass(className));
-        sentUsers = new Set([...sentUsers].filter(id => classUsers.has(id)));
-      }
-      const totalSent = sentUsers.size;
-      const deliveries = await supabase.from('analytics_events').select('user_id')
-        .eq('newsletter_id', newsletterId).eq('event_type', 'email_delivered')
-        .eq('metadata->>source', 'resend');
-      if (deliveries.error) throw deliveries.error;
-      let deliveredUsers = new Set((deliveries.data ?? []).map(row => row.user_id).filter((id): id is string => !!id));
-      if (className) {
-        const classUsers = new Set(await this.getUsersInClass(className));
-        deliveredUsers = new Set([...deliveredUsers].filter(id => classUsers.has(id)));
-      }
-      const totalDelivered = deliveredUsers.size;
-      const denominatorUsers = tracker === 'resend' ? deliveredUsers : sentUsers;
-      const denominator = denominatorUsers.size;
-      const uniqueOpenCount = [...openUsers].filter(id => denominatorUsers.has(id)).length;
-      const uniqueClickCount = [...clickUsers].filter(id => denominatorUsers.has(id)).length;
-
-      return {
-        openRate: denominator > 0 ? (uniqueOpenCount / denominator) * 100 : 0,
-        emailMetricsAvailable: denominator > 0,
-        sentRecipients: totalSent,
-        deliveredRecipients: totalDelivered,
-        uniqueOpenCount,
-        uniqueClickCount,
-        clickRate: denominator > 0 ? (uniqueClickCount / denominator) * 100 : 0,
-        avgTimeSpent,
-        totalViews
-      };
-    } catch (err) {
-      console.error(`[Analytics] getNewsletterMetrics failed for ${newsletterId}:`, err);
-      // Return default metrics instead of throwing to prevent cascade failures
-      return {
-        emailMetricsAvailable: false,
-        openRate: 0,
-        clickRate: 0,
-        avgTimeSpent: 0,
-        totalViews: 0
-      };
-    }
+    const metrics = await newsletterMetrics([newsletterId], className, tracker)
+    return metrics.get(newsletterId) ?? summarize(editionTotals(), tracker)
   },
 
   /**
@@ -646,62 +561,25 @@ export const analyticsAggregator = {
     return remainingMins > 0 ? `${hours}h ${remainingMins}m` : `${hours}h`;
   },
 
-  /**
-   * Fetches trend data for the last N snapshots.
-   * If snapshots are missing, it might return empty or sparse data.
-   */
-  async getTrendStats(limit: number = 12, className?: string, tracker: 'resend' | 'cms' = 'resend'): Promise<NewsletterTrendPoint[]> {
-      const supabase = getAnalyticsClient();
-      
-      // Query analytics_snapshots for daily metrics
-      // We want to group by newsletter? 
-      // Actually, trend chart usually shows "Week 1, Week 2..." so we need 
-      // aggregated stats per newsletter_id, OR per date if it's daily trend.
-      // Let's assume the chart wants "Newsletter Performance Trend"
-      
-      // Since generateDailySnapshot isn't populating 'open_rate' yet, this will be empty.
-      // For MVP "Connect Real Data", we will cheat slightly:
-      // We will fetch the LIST of recent newsletters and calculate metrics on the fly for them.
-      // This is slow but guaranteed to work without cron jobs.
-      
-      const { data: newsletters } = await supabase
-        .from('newsletters')
-        .select('id, week_number, release_date, title')
-        .order('release_date', { ascending: false })
-        .limit(limit);
-        
-      if (!newsletters) return [];
-      
-      console.log(`[Analytics] Fetching trend stats for ${newsletters.length} weeks...`);
-      const results: NewsletterTrendPoint[] = [];
-      // Parallel fetch for last N weeks (limit concurrency if needed)
-      // Reverse to show oldest first in chart
-      for (const nl of newsletters.reverse()) {
-          try {
-              const metrics = await this.getNewsletterMetrics(nl.id, className, tracker);
-              results.push({
-                  name: nl.week_number || (nl.release_date ? `Edition ${new Date(nl.release_date).toLocaleDateString('en-CA')}` : nl.title || nl.id),
-                  uniqueOpenCount: metrics.emailMetricsAvailable === false ? null : metrics.uniqueOpenCount ?? null,
-                  uniqueClickCount: metrics.emailMetricsAvailable === false ? null : metrics.uniqueClickCount ?? null,
-                  openRate: metrics.emailMetricsAvailable === false ? null : parseFloat(metrics.openRate.toFixed(1)),
-                  clickRate: metrics.emailMetricsAvailable === false ? null : parseFloat(metrics.clickRate.toFixed(1)),
-                  avgTimeSpent: metrics.avgTimeSpent
-              });
-          } catch (err) {
-              console.error(`[Analytics] Failed to process week ${nl.week_number}:`, err);
-              // Push placeholder or skip
-              results.push({
-                name: nl.week_number || (nl.release_date ? `Edition ${new Date(nl.release_date).toLocaleDateString('en-CA')}` : nl.title || nl.id),
-                uniqueOpenCount: null,
-                uniqueClickCount: null,
-                openRate: null,
-                clickRate: null,
-                avgTimeSpent: 0
-              });
-          }
+  async getTrendStats(limit = 12, className?: string, tracker: 'resend' | 'cms' = 'resend'): Promise<NewsletterTrendPoint[]> {
+    const { data, error } = await getAnalyticsClient().from('newsletters')
+      .select('id, week_number, release_date, title')
+      .order('release_date', { ascending: false })
+      .limit(limit)
+    if (error || !data?.length) return []
+    const metrics = await newsletterMetrics(data.map(row => row.id), className, tracker)
+    return data.reverse().map(row => {
+      const point = metrics.get(row.id)
+      const rates = point?.emailMetricsAvailable ? point : null
+      return {
+        name: row.week_number || (row.release_date ? `Edition ${new Date(row.release_date).toLocaleDateString('en-CA')}` : row.title || row.id),
+        uniqueOpenCount: rates?.uniqueOpenCount ?? null,
+        uniqueClickCount: rates?.uniqueClickCount ?? null,
+        openRate: rates ? Number(rates.openRate.toFixed(1)) : null,
+        clickRate: rates ? Number(rates.clickRate.toFixed(1)) : null,
+        avgTimeSpent: point?.avgTimeSpent ?? 0,
       }
-      console.log('[Analytics] Trend stats completed.');
-      return results;
+    })
   },
 
   /**

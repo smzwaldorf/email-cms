@@ -1068,10 +1068,6 @@ CREATE INDEX idx_delivery_recipients_family ON public.newsletter_delivery_batch_
 
 CREATE INDEX idx_delivery_recipients_journey_correlation ON public.newsletter_delivery_batch_recipients USING btree (journey_correlation_id);
 
-CREATE INDEX idx_delivery_recipients_kit_merge_fingerprint ON public.newsletter_delivery_batch_recipients USING btree (batch_id, kit_merge_payload_fingerprint) WHERE (kit_merge_payload_fingerprint IS NOT NULL);
-
-CREATE INDEX idx_delivery_recipients_kit_merge_status ON public.newsletter_delivery_batch_recipients USING btree (batch_id, kit_merge_sync_status, campaign_ready);
-
 CREATE UNIQUE INDEX idx_email_platform_mappings_external_identity ON public.email_platform_subscriber_mappings USING btree (provider, external_identity_key);
 
 CREATE UNIQUE INDEX idx_email_platform_mappings_external_subscriber ON public.email_platform_subscriber_mappings USING btree (provider, external_subscriber_id) WHERE (external_subscriber_id IS NOT NULL);
