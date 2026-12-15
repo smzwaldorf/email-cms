@@ -183,19 +183,19 @@ export function NewsletterEmailPreviewPage() {
   const handlePublish = async () => {
     if (!selectedNewsletterId || !preview || preview.eligibleCount === null || preview.eligibleCount === 0 || hasIncompleteClassMapping) return
     const confirmed = window.confirm(
-      `Publish "${selectedNewsletter?.title ?? selectedNewsletterId}" to the reviewed ${preview.audience.mode} audience (${preview.eligibleCount} eligible parents)? This creates a real delivery batch.`,
+      `確定要發布「${selectedNewsletter?.title ?? selectedNewsletterId}」並寄信給 ${preview.eligibleCount} 位家長嗎？`,
     )
     if (!confirmed) return
     setIsPublishing(true)
     setError(null)
     setSuccess(null)
     try {
-      const batch = await newsletterDeliveryService.createPublishBatch({
+      await newsletterDeliveryService.createPublishBatch({
         newsletterId: selectedNewsletterId,
         audience: preview.audience,
         templateRevisionId: preview.templateRevisionId,
       })
-      setSuccess(`Published delivery batch ${batch.id} (state: ${batch.state}).`)
+      setSuccess('電子報已發布，郵件已排入佇列。')
       setPreview(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : '無法發布電子報')

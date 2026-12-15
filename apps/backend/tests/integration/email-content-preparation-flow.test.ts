@@ -45,56 +45,14 @@ function createFlowInput(): PrepareEmailContentInput {
 }
 
 describe('email content preparation flow', () => {
-  it('keeps mixed-outcome batches and hands off ready-only payloads', async () => {
+  it('keeps mixed-outcome batches with explicit recipient decisions', async () => {
     const job = await emailContentPreparationService.prepare(createFlowInput())
-    const handoff = emailContentPreparationService.createDeliveryHandoff(job.jobId)
-
     expect(job.summary.readyRecipients).toBe(1)
     expect(job.summary.warningRecipients).toBe(1)
     expect(job.summary.failedRecipients).toBe(1)
-    expect(handoff.readyPayloads).toHaveLength(1)
-    expect(handoff.readyPayloads[0].guardianId).toBe('guardian-ready')
-    expect(handoff.deliverablePayloads).toHaveLength(1)
-    expect(handoff.nonReadyRecipients).toHaveLength(2)
-    expect(handoff.failedRecipients).toHaveLength(1)
-    expect(handoff.failedRecipients[0].guardianId).toBe('guardian-failed')
-  })
-
-  it('retries only previously failed recipients against new pinned inputs', async () => {
-    const first = await emailContentPreparationService.prepare(createFlowInput())
-    const retry = await emailContentPreparationService.retryFailedRecipients(first.jobId, {
-      ...createFlowInput(),
-      startedAt: '2026-03-22T10:00:00.000Z',
-      newsletter: {
-        ...createFlowInput().newsletter,
-        newsletterRevisionId: 'news-rev-2',
-      },
-      template: {
-        ...createFlowInput().template!,
-        templateRevisionId: 'tmpl-rev-2',
-      },
-      guardians: [
-        {
-          guardianId: 'guardian-ready',
-          guardianEmail: 'ready@example.com',
-          familyId: 'family-ready',
-          children: [{ studentId: 'student-1', classId: 'A' }],
-        },
-        {
-          guardianId: 'guardian-failed',
-          guardianEmail: 'failed@example.com',
-          familyId: 'family-fixed',
-          children: [{ studentId: 'student-2', classId: 'A' }],
-        },
-      ],
-    })
-
-    expect(retry.retryOfJobId).toBe(first.jobId)
-    expect(retry.pinnedInputs.newsletterRevisionId).toBe('news-rev-2')
-    expect(retry.pinnedInputs.templateRevisionId).toBe('tmpl-rev-2')
-    expect(retry.recipients).toHaveLength(1)
-    expect(retry.recipients[0].guardianId).toBe('guardian-failed')
-    expect(retry.recipients[0].status).toBe('ready')
+    expect(job.recipients.map(({ guardianId, status }) => [guardianId, status])).toEqual(expect.arrayContaining([
+      ['guardian-ready', 'ready'], ['guardian-warning', 'warning'], ['guardian-failed', 'failed'],
+    ]))
   })
 
   it('prepares block-based templates via the same composition path as apply-for-merge', async () => {

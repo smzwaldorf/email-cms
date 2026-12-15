@@ -194,13 +194,10 @@ describe('WeeklyReaderPage Short URL Logic', () => {
     )
   }
 
-  it('should redirect to clean URL and select article when valid shortId is provided', async () => {
-    renderPage('/week/2025-W47/validId')
-
-    await waitFor(() => {
-      // Should navigate to clean URL
-      expect(mockNavigate).toHaveBeenCalledWith('/week/2025-W47', { replace: true })
-    })
+  it('selects a linked article without discarding the URL or journey ID', async () => {
+    renderPage('/week/2025-W47/otherId?jc=track')
+    await waitFor(() => expect(mockSetCurrentArticle).toHaveBeenCalledWith('article-2', 2))
+    expect(mockNavigate).not.toHaveBeenCalled()
   })
 
   it('should default to first article when invalid shortId is provided', async () => {

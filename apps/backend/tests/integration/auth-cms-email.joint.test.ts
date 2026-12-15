@@ -43,7 +43,6 @@ describe.skipIf(!fixturePath)('real SMZ Auth -> CMS HTTP -> preparation -> provi
     await control({ action: 'reset' })
     bridge = JSON.parse(readFileSync(fixturePath!, 'utf8'))
     process.env.SMZ_AUTH_ISSUER = bridge.issuer
-    process.env.KIT_API_TOKEN = 'fixture-not-a-real-provider-key'
     process.env.KIT_WEBHOOK_SECRET = 'fixture-webhook-secret'
     h.store = createCmsMemoryStore()
     server = createServer((req, res) => { void handleApiRequest(req, res, { supabase: { from: h.store!.from } as unknown as SupabaseClient, corsOrigin: 'http://localhost:5174' }) })
@@ -81,8 +80,13 @@ describe.skipIf(!fixturePath)('real SMZ Auth -> CMS HTTP -> preparation -> provi
     expect((await call('/api/auth/session', token)).status).toBe(200)
     expect((await call('/api/auth/session', 'invalid-fixture-token')).status).toBe(401)
   }, 20_000)
-  it('publishes through HTTP, queues and prepares actual payloads then records mocked Kit delivery', async () => {
-    const send = vi.spyOn(backendEmailPlatformService, 'sendNewsletter').mockImplementation(async input => ({ providerMessageId: 'kit-fixture', sentRecipientIds: input.recipients.map(r => r.recipientId), failedRecipients: [] }))
+  it('publishes through HTTP, queues and prepares actual payloads then records mocked Resend delivery', async () => {
+    const send = vi.spyOn(backendEmailPlatformService, 'sendNewsletter').mockImplementation(async input => {
+      for (const recipient of input.recipients) {
+        const row = h.store!.rows('newsletter_delivery_batch_recipients').find(row => row.id === recipient.recipientId)!
+        Object.assign(row, { send_status: 'sent', provider_message_id: 'resend-fixture' })
+      }
+    })
     const published = await call('/api/admin/newsletters/n1/publish-and-deliver', bridge.adminAccessToken, {})
     expect(published.status).toBe(202)
     expect(h.store!.rows('newsletter_delivery_jobs')).toHaveLength(1)
@@ -93,7 +97,7 @@ describe.skipIf(!fixturePath)('real SMZ Auth -> CMS HTTP -> preparation -> provi
     expect(recipient.htmlContent).toContain('Updated by live teacher')
     expect(recipient.htmlContent).toContain('/week/2026-W36/article-one')
     expect(send.mock.calls[0][0].recipients).toHaveLength(1)
-    expect(h.store!.rows('newsletter_delivery_batch_recipients').find(row => row.family_id === 'f1')).toMatchObject({ send_status: 'sent', provider_message_id: 'kit-fixture' })
+    expect(h.store!.rows('newsletter_delivery_batch_recipients').find(row => row.family_id === 'f1')).toMatchObject({ send_status: 'sent', provider_message_id: 'resend-fixture' })
     expect((await call('/api/admin/newsletters/n1/publish-and-deliver', bridge.adminAccessToken, {})).status).toBe(409)
     // Actual callback route and verifier; missing secret cannot mutate event history.
     expect((await call('/api/webhooks/kit', '', { type: 'subscriber.subscribe' })).status).toBe(401)

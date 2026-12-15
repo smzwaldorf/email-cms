@@ -118,6 +118,11 @@ function createMockBuilder(tableName: string) {
   return builder
 }
 
+vi.mock('@/services/identityDirectory', () => ({
+  currentDirectory: async () => ({ classes: mockDb.classes }),
+  classAliases: async () => mockDb.classes,
+}))
+
 vi.mock('@/lib/supabase', () => ({
   getSupabaseClient: vi.fn(() => ({
     from: vi.fn((tableName: string) => createMockBuilder(tableName)),

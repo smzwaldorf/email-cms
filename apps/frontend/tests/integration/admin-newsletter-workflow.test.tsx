@@ -308,6 +308,27 @@ describe('Admin newsletter workflow page', () => {
     })
   })
 
+  it('distinguishes queued mail from provider acceptance and refreshes before resending', async () => {
+    currentWeekNewsletter = { ...publishedNewsletter }
+    const batch: FetchNewsletterDeliveryBatchesResult[number] = {
+      id: 'batch-1', trigger: 'publish', audienceMode: 'all', state: 'queued', parentBatchId: null,
+      totalRecipients: 1, eligibleRecipients: 1, readyRecipients: 0, sentRecipients: 0, failedRecipients: 0,
+      invalidRecipients: 0, createdAt: '2025-11-30T10:00:00Z',
+    }
+    vi.mocked(adminService.fetchNewsletterDeliveryBatches).mockResolvedValueOnce([batch])
+      .mockResolvedValue([{ ...batch, state: 'completed', sentRecipients: 1 }])
+    vi.mocked(adminService.createNewsletterResendBatch).mockResolvedValue({ ...batch, trigger: 'resend' })
+    renderPage()
+    expect(await screen.findByText('等待寄送')).toBeInTheDocument()
+    const resend = () => screen.getByRole('button', { name: /補發此批次/ })
+    expect(resend()).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '更新投遞狀態' }))
+    expect(await screen.findByText('處理完成')).toBeInTheDocument()
+    expect(screen.getByText('郵件服務已接受')).toBeInTheDocument()
+    fireEvent.click(resend())
+    expect(await screen.findByText('補發已排入佇列，共 1 位收件者。')).toBeInTheDocument()
+  })
+
   // multi-step workflow is load-sensitive when the full suite runs in parallel
   it('updates lifecycle actions from publish to archive in the same workflow', { timeout: 15000, retry: 2 }, async () => {
     vi.mocked(adminService.getNewsletterPublishReadiness).mockResolvedValue({

@@ -3,8 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BackendApiError, readerApi } from '@/services/backendApi'
 import { setAccessToken } from '@/services/backendClient'
 
+const mode = vi.hoisted(() => ({ serverSessionMode: false }))
+vi.mock('@/services/serverSessionMode', () => mode)
+
 describe('readerApi proxy', () => {
   beforeEach(() => {
+    mode.serverSessionMode = false
+    vi.stubEnv('VITE_BACKEND_URL', 'http://localhost:8787')
     vi.clearAllMocks()
     setAccessToken(null)
     vi.stubGlobal('fetch', vi.fn())
@@ -48,6 +53,15 @@ describe('readerApi proxy', () => {
         }),
       }),
     )
+  })
+
+  it('uses only same-origin cookies for a server session', async () => {
+    mode.serverSessionMode = true
+    setAccessToken('stale-token')
+    vi.mocked(fetch).mockResolvedValue(Response.json({ id: 'art-1' }))
+    await readerApi.getArticle('art-1', 'nl-1')
+    expect(fetch).toHaveBeenCalledWith('/api/reader/articles/art-1?newsletterId=nl-1',
+      expect.objectContaining({ credentials: 'same-origin', headers: expect.not.objectContaining({ Authorization: expect.anything() }) }))
   })
 
   it('surfaces backend 404s as BackendApiError', async () => {

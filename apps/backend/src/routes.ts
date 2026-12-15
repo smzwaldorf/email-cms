@@ -30,7 +30,6 @@ import {
 } from '#/services/fileEmailTemplateLoader'
 import { createDefaultFileEmailTemplateRenderContext } from '#/services/fileEmailTemplatePreviewContext'
 import { newsletterDeliveryService } from '#/services/newsletterDeliveryService'
-import { resolveAuthPreviewFamily } from '#/services/authDirectoryPreview'
 import { readerService } from '#/services/readerService'
 import { runSerializedQuery, type SerializedQuery } from '#/lib/query'
 import type { DeliveryAudienceSelection } from '#/types/emailDelivery'
@@ -613,27 +612,6 @@ async function handleScopedApiRequest(
       throw new HttpError(410, 'Local role previews are retired; use live CMS session permissions')
     }
 
-    if ((method === 'GET' || method === 'POST') && url.pathname === '/api/admin/email-platform/kit-sync-worker') {
-      const body = method === 'POST' ? await readJson(request) : {}
-      if (!isRecord(body)) throw new HttpError(400, 'Invalid JSON body')
-      sendJson(response, 200, await backendEmailPlatformService.processSyncWorker(body), context.corsOrigin)
-      return
-    }
-
-    if ((method === 'GET' || method === 'POST') && url.pathname === '/api/admin/email-platform/kit-reconcile') {
-      const body = method === 'POST' ? await readJson(request) : {}
-      if (!isRecord(body)) throw new HttpError(400, 'Invalid JSON body')
-      sendJson(response, 200, await backendEmailPlatformService.reconcile(body), context.corsOrigin)
-      return
-    }
-
-    if (method === 'POST' && url.pathname === '/api/admin/email-platform/kit-replay') {
-      const body = await readJson(request)
-      if (!isRecord(body)) throw new HttpError(400, 'Invalid JSON body')
-      sendJson(response, 200, await backendEmailPlatformService.replay(body), context.corsOrigin)
-      return
-    }
-
     if (method === 'GET' && url.pathname === '/api/admin/email/file-template-sources') {
       sendJson(response, 200, listFileEmailTemplateSources(), context.corsOrigin)
       return
@@ -688,7 +666,7 @@ async function handleScopedApiRequest(
       const directory = serverSessionsEnabled() && sessionId(request)
         ? await directoryForCookie(request)
         : await directoryForToken(String(request.headers.authorization ?? '').replace(/^Bearer\s+/i, ''))
-      if (!resolveAuthPreviewFamily(directory, familyId)) {
+      if (!directory.families.some(f => f.id === familyId)) {
         throw new HttpError(404, 'SMZ family is not available in the current directory scope', 'directory_family_not_found')
       }
       const preview = await newsletterDeliveryService.previewPersonalizationForFamily({

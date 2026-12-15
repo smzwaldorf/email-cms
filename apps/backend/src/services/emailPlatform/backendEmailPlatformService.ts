@@ -10,9 +10,9 @@ import {
 
 export interface SendNewsletterRecipientInput {
   recipientId: string
-  familyId: string
+  familyIds: string[]
   parentEmail?: string | null
-  journeyCorrelationId?: string | null
+  parentId: string
   subject: string
   htmlContent: string
 }
@@ -21,18 +21,6 @@ export interface SendNewsletterRequest {
   batchId: string
   newsletterId: string
   recipients: SendNewsletterRecipientInput[]
-}
-
-export interface SendNewsletterResult {
-  sent: boolean
-  provider: 'resend'
-  providerMessageIds: Record<string, string>
-  providerMessageId: string | null
-  broadcastId: string | null
-  sendAt: string | null
-  publicUrl: string | null
-  sentRecipientIds: string[]
-  failedRecipients: Array<{ recipientId: string; error: string }>
 }
 
 export interface BackendServiceResponse {
@@ -78,17 +66,6 @@ async function handleWorker(handler: () => Promise<Record<string, unknown>>): Pr
 }
 
 export const backendEmailPlatformService = {
-  // Legacy endpoints remain explicit tombstones, never an alternate outbound path.
-  async processSyncWorker(_body: Record<string, unknown>): Promise<Record<string, unknown>> {
-    throw new Error('Kit sync is retired; newsletter sending uses Resend')
-  },
-  async reconcile(_body: Record<string, unknown>): Promise<Record<string, unknown>> {
-    throw new Error('Kit reconciliation is retired; reconcile Resend email IDs')
-  },
-  async replay(_body: Record<string, unknown>): Promise<Record<string, unknown>> {
-    throw new Error('Kit replay is retired; newsletter sending uses Resend')
-  },
-
   async handleKitWebhook(input: {
     rawBody: string
     url: string
@@ -133,21 +110,31 @@ export const backendEmailPlatformService = {
     }
   },
 
-  async sendNewsletter(input: SendNewsletterRequest): Promise<SendNewsletterResult> {
+  async sendNewsletter(input: SendNewsletterRequest): Promise<void> {
     assertSendNewsletterRequest(input)
     assertNewsletterDeliveryAllowed(input.recipients)
-
     const env = runtimeEnvironment()
     if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) {
       throw new DeliveryPolicyError('Resend requires RESEND_API_KEY and RESEND_FROM_EMAIL')
     }
-    const providerMessageIds: Record<string, string> = {}
-    const failedRecipients: Array<{ recipientId: string; error: string }> = []
+
     for (const recipient of input.recipients) {
-      if (!recipient.recipientId || !recipient.familyId || !recipient.parentEmail || !recipient.subject || !recipient.htmlContent) {
-        failedRecipients.push({ recipientId: recipient.recipientId, error: 'missing_recipient_fields' })
+      // An interrupted handoff is ambiguous only for the message actually attempted.
+      const transition = async (from: 'pending' | 'handoff_pending', values: Record<string, unknown>) => {
+        const { data, error } = await getSupabaseClient().from('newsletter_delivery_batch_recipients')
+          .update(values)
+          .eq('id', recipient.recipientId).eq('batch_id', input.batchId).eq('send_status', from)
+          .select('id').single()
+        if (error || !data) throw new Error('Cannot persist delivery transition; reconcile before retrying')
+      }
+      const reject = (from: 'pending' | 'handoff_pending', reason: string) =>
+        transition(from, { send_status: 'failed', provider_error: reason, failure_reason: reason })
+
+      if (!recipient.recipientId || !recipient.familyIds.length || !recipient.parentEmail || !recipient.subject || !recipient.htmlContent) {
+        await reject('pending', 'missing_recipient_fields')
         continue
       }
+      await transition('pending', { send_status: 'handoff_pending', last_attempted_at: new Date().toISOString() })
       // One immutable message per parent; never share provider merge fields.
       const response = await fetch('https://api.resend.com/emails', {
         method: 'POST', signal: AbortSignal.timeout(10_000),
@@ -167,25 +154,17 @@ export const backendEmailPlatformService = {
         if (response.status >= 500 || response.status === 408 || response.status === 409) {
           throw new Error(`Resend outcome uncertain (HTTP ${response.status}); reconcile before retrying`)
         }
-        failedRecipients.push({ recipientId: recipient.recipientId, error: `resend_http_${response.status}` })
+        await reject('handoff_pending', `resend_http_${response.status}`)
         continue
       }
       const data = await response.json() as { id?: unknown }
       if (typeof data.id !== 'string' || !data.id) throw new Error('Resend outcome uncertain: missing email ID')
       // Persist each acceptance before sending the next message, so a later timeout
       // cannot erase successful recipients or cause them to be sent again.
-      const { error } = await getSupabaseClient().from('newsletter_delivery_batch_recipients')
-        .update({ send_status: 'sent', provider_message_id: data.id, provider_error: null,
-          failure_reason: null, sent_at: new Date().toISOString(), campaign_ready: true })
-        .eq('id', recipient.recipientId).eq('batch_id', input.batchId)
-      if (error) throw new Error('Resend accepted email but outcome persistence failed; reconcile before retrying')
-      providerMessageIds[recipient.recipientId] = data.id
-    }
-    const sentRecipientIds = Object.keys(providerMessageIds)
-    return {
-      sent: sentRecipientIds.length > 0, provider: 'resend', providerMessageIds,
-      providerMessageId: null, broadcastId: null, sendAt: null, publicUrl: null,
-      sentRecipientIds, failedRecipients,
+      await transition('handoff_pending', {
+        send_status: 'sent', provider_message_id: data.id, provider_error: null,
+        failure_reason: null, sent_at: new Date().toISOString(),
+      })
     }
   },
 }

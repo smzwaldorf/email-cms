@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCmsMemoryStore } from '../helpers/cmsMemoryStore'
 const holder = vi.hoisted(() => ({ store: null as ReturnType<typeof createCmsMemoryStore> | null, query: vi.fn(), identity: null as { directory: () => Promise<unknown>; contacts: () => Promise<unknown[]>; sessionId?: string } | null }))
 vi.mock('#/lib/supabase', () => ({ getSupabaseClient: () => ({ from: holder.store!.from }) }))
@@ -34,31 +34,53 @@ const identityContext = {
   sessionId: 'delivery-fixture',
 }
 const identityIt = (name: string, test: () => unknown) => it(name, () => withIdentityDirectory(identityContext, test))
-beforeEach(() => { holder.identity = identityContext })
+beforeEach(() => {
+  holder.identity = identityContext
+  vi.stubEnv('DELIVERY_ENABLED', 'true')
+  vi.stubEnv('NEWSLETTER_TEST_RECIPIENTS', 'parent@example.test,second@example.test,p3@example.test,p4@example.test')
+  vi.stubEnv('RESEND_API_KEY', 're_fixture')
+  vi.stubEnv('RESEND_FROM_EMAIL', 'school@example.test')
+})
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
+function captureMail() {
+  const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ id: 'resend-fixture' }))
+  vi.stubGlobal('fetch', send)
+  return send
+}
 describe('durable delivery with actual preparation and mocked provider handoff', () => {
   identityIt('retains an accepted Resend email when a later parent times out in the actual worker path', async () => {
     holder.store!.rows('family_enrollment').push({ family_id: 'f1', parent_id: 'p3' })
     holder.store!.rows('user_roles').push({ id: 'p3', email: 'second@example.test' })
-    const firstEmail = holder.store!.rows('user_roles').find(row => row.id === 'p1')!.email
-    vi.stubEnv('DELIVERY_ENABLED', 'true')
-    vi.stubEnv('NEWSLETTER_TEST_RECIPIENTS', `${firstEmail},second@example.test`)
-    vi.stubEnv('RESEND_API_KEY', 're_fixture')
-    vi.stubEnv('RESEND_FROM_EMAIL', 'school@example.test')
     const send = vi.fn().mockResolvedValueOnce(Response.json({ id: 'resend-first' })).mockRejectedValueOnce(new Error('second timeout'))
     vi.stubGlobal('fetch', send)
-    try {
-      const batch = await newsletterDeliveryService.createPublishBatch({ newsletterId: 'n1', audience: { mode: 'family', familyId: 'f1' } })
-      await expect(newsletterDeliveryService.processQueuedBatch(batch.id)).rejects.toThrow('second timeout')
-      const recipients = holder.store!.rows('newsletter_delivery_batch_recipients')
-      expect(recipients.find(row => row.parent_id === 'p1')).toMatchObject({ send_status: 'sent', provider_message_id: 'resend-first' })
-      expect(recipients.find(row => row.parent_id === 'p3')).toMatchObject({ send_status: 'handoff_pending' })
-      await expect(newsletterDeliveryService.processQueuedBatch(batch.id)).rejects.toThrow('Provider outcome is uncertain')
-      expect(send).toHaveBeenCalledTimes(2)
-    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs() }
+    const batch = await newsletterDeliveryService.createPublishBatch({ newsletterId: 'n1', audience: { mode: 'family', familyId: 'f1' } })
+    await expect(newsletterDeliveryService.processQueuedBatch(batch.id)).rejects.toThrow('second timeout')
+    const recipients = holder.store!.rows('newsletter_delivery_batch_recipients')
+    expect(recipients.find(row => row.parent_id === 'p1')).toMatchObject({ send_status: 'sent', provider_message_id: 'resend-first' })
+    expect(await newsletterDeliveryService.fetchBatch(batch.id)).toMatchObject({ state: 'failed', sentRecipients: 1 })
+    expect(recipients.find(row => row.parent_id === 'p3')).toMatchObject({ send_status: 'handoff_pending' })
+    await expect(newsletterDeliveryService.processQueuedBatch(batch.id)).rejects.toThrow('Provider outcome is uncertain')
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  identityIt('leaves unattempted parents pending and preserves explicit rejection on timeout', async () => {
+    for (const id of ['p3', 'p4']) {
+      holder.store!.rows('family_enrollment').push({ family_id: 'f1', parent_id: id })
+      holder.store!.rows('user_roles').push({ id, email: id + '@example.test' })
+    }
+    const send = vi.fn().mockResolvedValueOnce(Response.json({}, { status: 422 })).mockRejectedValueOnce(new Error('timeout'))
+    vi.stubGlobal('fetch', send)
+    const batch = await newsletterDeliveryService.createPublishBatch({ newsletterId: 'n1', audience: { mode: 'family', familyId: 'f1' } })
+    await expect(newsletterDeliveryService.processQueuedBatch(batch.id)).rejects.toThrow('timeout')
+    const rows = holder.store!.rows('newsletter_delivery_batch_recipients')
+    expect(rows.map(row => row.send_status)).toEqual(['failed', 'handoff_pending', 'pending'])
+    expect(rows[0].provider_error).toBe('resend_http_422')
+    await expect(newsletterDeliveryService.processQueuedBatch(batch.id)).rejects.toThrow('uncertain')
+    expect(send).toHaveBeenCalledTimes(2)
   })
 
   identityIt('does not repeat completed sends or automatically retry an uncertain provider handoff', async () => {
-    const send = vi.spyOn(backendEmailPlatformService, 'sendNewsletter').mockRejectedValue(new Error('Provider timeout'))
+    const send = captureMail().mockRejectedValue(new Error('Provider timeout'))
     const batch = await newsletterDeliveryService.createPublishBatch({ newsletterId: 'n1', audience: { mode: 'family', familyId: 'f1' } })
     await expect(newsletterDeliveryService.processQueuedBatch(batch.id)).rejects.toThrow('Provider timeout')
     await expect(newsletterDeliveryService.processQueuedBatch(batch.id)).rejects.toThrow('Provider outcome is uncertain')
@@ -66,6 +88,19 @@ describe('durable delivery with actual preparation and mocked provider handoff',
     holder.store!.rows('newsletter_delivery_batches')[0].state = 'completed'
     await newsletterDeliveryService.processQueuedBatch(batch.id)
     expect(send).toHaveBeenCalledOnce()
+  })
+
+  identityIt('blocks resends during processing and until an uncertain handoff is reconciled', async () => {
+    const batch = await newsletterDeliveryService.createPublishBatch({ newsletterId: 'n1', audience: { mode: 'family', familyId: 'f1' } })
+    const resend = () => newsletterDeliveryService.createResendBatch({ parentBatchId: batch.id })
+    await expect(resend()).rejects.toMatchObject({ status: 409 })
+    holder.store!.rows('newsletter_delivery_batches')[0].state = 'failed'
+    const recipient = holder.store!.rows('newsletter_delivery_batch_recipients')[0]
+    recipient.send_status = 'handoff_pending'
+    await expect(resend()).rejects.toMatchObject({ status: 409 })
+    expect(holder.store!.rows('newsletter_delivery_batches')).toHaveLength(1)
+    recipient.send_status = 'failed'
+    await expect(resend()).resolves.toMatchObject({ state: 'queued', parentBatchId: batch.id, eligibleRecipients: 1 })
   })
 
   identityIt('counts two parents separately without multiplying recipients for siblings or repeated memberships', async () => {
@@ -79,14 +114,22 @@ describe('durable delivery with actual preparation and mocked provider handoff',
     expect(batch.eligibleRecipients).toBe(2)
   })
 
+  identityIt('never expands an empty resend scope or includes an opted-out second family', async () => {
+    holder.store!.rows('family_enrollment').push({ family_id: 'pending-family', parent_id: 'p1' })
+    const resolved = await newsletterDeliveryService.resolveAudience()
+    expect(resolved.recipients.find(r => r.parentId === 'p1')?.familyIds).toEqual(['f1'])
+    const empty = await newsletterDeliveryService.resolveAudience(undefined, { constrainedFamilyIds: [] })
+    expect(empty.recipients).toEqual([])
+  })
+
   identityIt('uses the reviewed template revision even when the active template changes before processing', async () => {
-    const send = vi.spyOn(backendEmailPlatformService, 'sendNewsletter').mockImplementation(async input => ({ providerMessageId: 'kit-pinned', sentRecipientIds: input.recipients.map(r => r.recipientId), failedRecipients: [] }))
+    const send = captureMail()
     const batch = await newsletterDeliveryService.createPublishBatch({ newsletterId: 'n1', audience: { mode: 'family', familyId: 'f1' }, templateRevisionId: 'template-v1' })
     holder.store!.rows('email_templates')[0].current_revision_id = 'template-v2'
     holder.store!.rows('email_template_revisions').push({ id: 'template-v2', template_id: 'template', subject_template: 'Changed', body_template: '<p>Wrong revision</p>' })
     await newsletterDeliveryService.processQueuedBatch(batch.id)
-    expect(send.mock.calls[0][0].recipients[0].htmlContent).toContain('Hello')
-    expect(send.mock.calls[0][0].recipients[0].htmlContent).not.toContain('Wrong revision')
+    expect(JSON.parse(String(send.mock.calls[0][1].body)).html).toContain('Hello')
+    expect(JSON.parse(String(send.mock.calls[0][1].body)).html).not.toContain('Wrong revision')
     expect(batch.selectedFamilyIds).toEqual(['f1'])
   })
 
@@ -97,7 +140,7 @@ describe('durable delivery with actual preparation and mocked provider handoff',
   })
 
   identityIt('snapshots subscribed audience, queues, prepares personalized HTML and records Resend outcomes', async () => {
-    const send = vi.spyOn(backendEmailPlatformService, 'sendNewsletter').mockImplementation(async input => ({ providerMessageId: 'kit-fixture', sentRecipientIds: input.recipients.map(r => r.recipientId), failedRecipients: [] }))
+    const send = captureMail()
     const batch = await newsletterDeliveryService.createPublishBatch({ newsletterId: 'n1' })
     expect(holder.store!.rows('newsletter_delivery_jobs')).toHaveLength(1)
     const recipients = holder.store!.rows('newsletter_delivery_batch_recipients')
@@ -107,9 +150,9 @@ describe('durable delivery with actual preparation and mocked provider handoff',
     expect(holder.store!.rows('newsletter_delivery_jobs')[0].last_error).toBeNull()
     expect(recipients.find(row => row.family_id === 'f1')).toMatchObject({ preparation_status: 'ready', failure_reason: null })
     expect(send).toHaveBeenCalledOnce()
-    expect(send.mock.calls[0][0].recipients).toHaveLength(1)
-    expect(send.mock.calls[0][0].recipients[0].htmlContent).toContain('Original note')
-    expect(recipients.find(row => row.family_id === 'f1')).toMatchObject({ send_status: 'sent', provider_message_id: 'kit-fixture', preparation_status: 'ready' })
+    expect(JSON.parse(String(send.mock.calls[0][1].body)).to).toHaveLength(1)
+    expect(JSON.parse(String(send.mock.calls[0][1].body)).html).toContain('Original note')
+    expect(recipients.find(row => row.family_id === 'f1')).toMatchObject({ send_status: 'sent', provider_message_id: 'resend-fixture', preparation_status: 'ready' })
     expect(holder.store!.rows('newsletter_delivery_jobs')[0].status).toBe('succeeded')
     expect((await newsletterDeliveryService.fetchBatch(batch.id)).sentRecipients).toBe(1)
   })
@@ -130,7 +173,7 @@ describe('durable delivery with actual preparation and mocked provider handoff',
     expect(validateRecipientEligibility({ is_active: true, classIds: ['C6'], newsletter_subscription_status: status })).toEqual({ eligible: false, reason: 'not_subscribed' })
   })
   identityIt('compares PostgreSQL Date revisions with equivalent persisted timezone text', async () => {
-    vi.spyOn(backendEmailPlatformService, 'sendNewsletter').mockImplementation(async input => ({ providerMessageId: 'kit-date', sentRecipientIds: input.recipients.map(r => r.recipientId), failedRecipients: [] }))
+    captureMail()
     holder.store!.rows('newsletters')[0].updated_at = new Date('2026-09-05T15:48:37.107Z')
     const batch = await newsletterDeliveryService.createPublishBatch({ newsletterId: 'n1' })
     holder.store!.rows('newsletter_delivery_batches')[0].pinned_newsletter_revision_id = '2026-09-05T23:48:37.107+08:00'

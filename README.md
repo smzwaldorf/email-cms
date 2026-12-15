@@ -32,7 +32,19 @@ Build and test results verify the checkout, not live login, hosted migrations, i
 
 The [Cloudflare workflow](.github/workflows/cloudflare.yml) validates pull requests and deploys on pushes to `main`. It provisions the CMS session, Resend sending and tracking secrets, applies additive migrations, then deploys Worker and Pages. Resend webhook registration and its signing secret are separate activation steps.
 
-Authoritative runtime code lives under `apps/frontend`, `apps/backend`, and `packages/shared`. Resend sends newsletters; Identity login emails also use Resend. Kit broadcast sending and outbound sync endpoints are disabled; historical records are retained.
+Authoritative runtime code lives under `apps/frontend`, `apps/backend`, and `packages/shared`. Resend sends newsletters; Identity login emails also use Resend. Kit's inbound subscription webhook is retained for previously linked families. It needs only the webhook secret. Historical Kit fields remain in PostgreSQL.
+
+## What publishing means
+
+Preview shows one selected family. Delivery groups eligible families by Auth parent ID, so a parent in two selected families receives one message with both sets of class articles. Family counts can differ from email counts. An article must pass both its own visibility rules and the newsletter placement. Current Auth permissions still apply when reading it later.
+
+Publishing queues work. A recipient marked `sent` has a Resend email ID. Only a provider delivery event confirms delivery. If processing stops at `handoff_pending`, reconcile that recipient with Resend before retrying. A manual resend creates a new batch and can send another copy to people already served.
+
+To exercise publication, personalized HTML, signed links, reader permissions and analytics against a disposable local database with the current schema, set `DATABASE_URL` to the local `email_cms` database on port 55440 and run the following. The journey test rolls back its records and stubs Auth and the outbound HTTP request.
+
+```bash
+RUN_RESEND_DB_TESTS=true npm run test -w @email-cms/backend -- parent-newsletter-db resend-webhook-db
+```
 
 ## Repeatable newsletter demo
 

@@ -85,39 +85,12 @@ describe('emailContentPreparationService', () => {
 
   it('returns preview for a selected recipient and exposes findings', async () => {
     const result = await emailContentPreparationService.prepare(createBaseInput())
-    const preview = emailContentPreparationService.getRecipientPreview(result.jobId, 'guardian-1')
+    const preview = result.recipients[0]
 
-    expect(preview.subject).toContain('guardian.one@example.com')
-    expect(preview.body).toContain('news-rev-1')
+    expect(preview.payload.renderedSubject).toContain('guardian.one@example.com')
+    expect(preview.payload.renderedBody).toContain('news-rev-1')
     expect(preview.status).toBe('ready')
     expect(preview.findings).toEqual([])
-  })
-
-  it('exposes prepared identity fields and class article excerpts for Kit merge sync', async () => {
-    const result = await emailContentPreparationService.prepare(createBaseInput())
-    const recipient = result.recipients[0]
-
-    expect(recipient.kitMergeData.identity).toEqual({ firstName: 'Mei', lastName: 'Chen' })
-    expect(recipient.kitMergeData.stableMetadata).toEqual({
-      parentType: 'mother',
-      childClasses: ['Grade 1A'],
-      childNames: ['student-1'],
-    })
-    expect(recipient.kitMergeData.classArticleExcerptSets).toEqual([
-      {
-        classId: 'A',
-        excerpts: [
-          {
-            blockId: 'class-A-1',
-            title: null,
-            excerpt: 'Class content',
-            editorialOrder: 1,
-            personalizationKey: 'block:class-A-1',
-            classId: 'A',
-          },
-        ],
-      },
-    ])
   })
 
   it('fails preparation when the pinned template html is incompatible', async () => {
@@ -168,7 +141,7 @@ describe('emailContentPreparationService', () => {
       }),
     )
 
-    const summary = emailContentPreparationService.getReviewSummary(result.jobId)
+    const summary = result.summary
     expect(summary.readyRecipients).toBe(1)
     expect(summary.failedRecipients).toBe(1)
     expect(summary.actionableErrors.length).toBeGreaterThan(0)

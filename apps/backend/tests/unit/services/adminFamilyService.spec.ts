@@ -1,3 +1,4 @@
+import { withIdentityDirectory } from '@/services/identityDirectory'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { adminService, AdminServiceError } from '@/services/adminService'
 
@@ -38,55 +39,17 @@ describe('AdminService family management', () => {
     )
   })
 
-  it('fetchFamilies defaults to active-only filter', async () => {
-    mockBuilder.then.mockImplementation((resolve: QueryResolver<Array<Record<string, unknown>>>) =>
-      resolve({
-        data: [
-          {
-            id: 'family-1',
-            family_code: 'SMITH',
-            family_name: 'Smith Family',
-            guardian_email: 'smith@example.com',
-            related_topics: [],
-            is_active: true,
-            created_at: '2026-01-01T00:00:00Z',
-            updated_at: '2026-01-01T00:00:00Z',
-          },
-        ],
-        error: null,
-      })
-    )
-
-    const result = await adminService.fetchFamilies()
-
-    expect(mockBuilder.eq).toHaveBeenCalledWith('is_active', true)
-    expect(result).toHaveLength(1)
-    expect(result[0].name).toBe('Smith Family')
+  it('uses the live directory instead of querying retired local families', async () => {
+    const directory = { families: [{ id: 'family-1', code: 'SMITH', displayName: 'Smith Family' }],
+      people: [], classes: [], familyMemberships: [], classMemberships: [] }
+    const result = await withIdentityDirectory({ directory: async () => directory, contacts: async () => [] },
+      () => adminService.fetchFamilies())
+    expect(result).toMatchObject([{ id: 'family-1', name: 'Smith Family' }])
+    expect(mockSupabase.from).not.toHaveBeenCalled()
   })
 
-  it('fetchFamilies includeInactive skips active-only filter', async () => {
-    mockBuilder.then.mockImplementation((resolve: QueryResolver<Array<Record<string, unknown>>>) =>
-      resolve({
-        data: [
-          {
-            id: 'family-1',
-            family_code: 'SMITH',
-            family_name: 'Smith Family',
-            guardian_email: 'smith@example.com',
-            related_topics: [],
-            is_active: false,
-            created_at: '2026-01-01T00:00:00Z',
-            updated_at: '2026-01-01T00:00:00Z',
-          },
-        ],
-        error: null,
-      })
-    )
-
-    const result = await adminService.fetchFamilies({ includeInactive: true })
-
-    expect(mockBuilder.eq).not.toHaveBeenCalledWith('is_active', true)
-    expect(result[0].isActive).toBe(false)
+  it('rejects family access without a directory', async () => {
+    await expect(adminService.fetchFamilies({ includeInactive: true })).rejects.toThrow('Identity authorization required')
   })
 
   it('createFamily rejects missing name', async () => {

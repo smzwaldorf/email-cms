@@ -2,10 +2,8 @@ import {
   EmailPlatformConfig,
   EmailPlatformError,
   EmailPlatformJobType,
-  EmailPlatformSyncJobStatus,
   EmailPlatformWebhookEnvelope,
   EmailPlatformWebhookStatus,
-  KitApiError,
   NewsletterSubscriptionStatus,
   OperationalMetricSummary,
   RetryPlan,
@@ -72,10 +70,6 @@ export function planRetry(
 
 export function classifyRetryableError(error: unknown): { retryable: boolean; code: string } {
   if (error instanceof EmailPlatformError) {
-    return { retryable: error.retryable, code: error.code }
-  }
-
-  if (error instanceof KitApiError) {
     return { retryable: error.retryable, code: error.code }
   }
 
@@ -204,12 +198,11 @@ export function createMetricSummary(): OperationalMetricSummary {
 
 export function trackMetricOutcome(
   summary: OperationalMetricSummary,
-  status: EmailPlatformSyncJobStatus | EmailPlatformWebhookStatus,
+  status: EmailPlatformWebhookStatus,
 ): OperationalMetricSummary {
   summary.processed += 1
 
   switch (status) {
-    case 'succeeded':
     case 'processed':
       summary.succeeded += 1
       break

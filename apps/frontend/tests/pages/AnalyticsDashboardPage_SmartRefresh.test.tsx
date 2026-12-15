@@ -19,6 +19,10 @@ type FixedSizeListProps = {
 }
 
 // Mock react-window
+vi.mock('@/context/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 'admin', role: 'admin', roles: ['admin'], teacherClassIds: [] }, isAuthenticated: true }),
+}))
+
 vi.mock('react-window', () => ({
   FixedSizeList: ({ children, itemCount, itemSize, height, width }: FixedSizeListProps) => (
     <div data-testid="virtual-list" style={{ height, width }}>

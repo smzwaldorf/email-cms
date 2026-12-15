@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react'
 import App from '@/App'
 
 vi.mock('@/context/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 'admin', role: 'admin', roles: ['admin'], teacherClassIds: [] }, isAuthenticated: true }),
   AuthProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }))
 

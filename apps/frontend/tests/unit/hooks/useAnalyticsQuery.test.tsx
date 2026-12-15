@@ -172,7 +172,10 @@ describe('useAllClasses', () => {
 describe('analytics permission cache', () => {
   it('does not reuse cached school-wide metrics after the same account loses admin access', async () => {
     authFixture.user = { id: 'account', role: 'admin', roles: ['admin'], teacherClassIds: [] };
-    vi.mocked(analyticsAggregator.getNewsletterMetrics).mockResolvedValueOnce({ totalViews: 999 } as any).mockResolvedValueOnce({ totalViews: 1 } as any).mockResolvedValueOnce({ totalViews: 0 } as any);
+    const metrics = { openRate: 0, clickRate: 0, avgTimeSpent: 0 }
+    for (const totalViews of [999, 1, 0]) {
+      vi.mocked(analyticsAggregator.getNewsletterMetrics).mockResolvedValueOnce({ ...metrics, totalViews })
+    }
     const { result, rerender } = renderHook(() => useNewsletterMetrics('permission-n1'), { wrapper: createWrapper() });
     await waitFor(() => expect(result.current.metrics?.totalViews).toBe(999));
     authFixture.user = { id: 'account', role: 'teacher', roles: ['teacher'], teacherClassIds: ['A'] };

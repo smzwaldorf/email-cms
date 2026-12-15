@@ -1,11 +1,5 @@
-import type { PersonalizedEmailPayload } from '@/types/personalization'
-import type { PreparationFinding } from '@/types/emailPreparation'
-import type {
-  KitMergePropertySyncState,
-  KitMergePropertySyncStatus,
-  KitNewsletterMergePropertyPayload,
-  KitProviderFieldIdentifierMap,
-} from '@/types/kitMergeProperties'
+import type { PersonalizedEmailPayload } from './personalization'
+import type { PreparationFinding } from './emailPreparation'
 
 export type NewsletterDeliveryTrigger = 'publish' | 'resend'
 export type NewsletterDeliveryAudienceMode = 'all' | 'classes' | 'families' | 'family'
@@ -29,6 +23,8 @@ export interface DeliveryAudienceSelection {
 
 export interface DeliveryAudienceRecipient {
   familyId: string
+  /** Eligible family memberships included in this parent's single message. */
+  familyIds: string[]
   parentId: string | null
   parentEmail: string | null
   classIds: string[]
@@ -92,14 +88,6 @@ export interface NewsletterDeliveryRecipient {
   journeyCorrelationId: string
   providerMessageId: string | null
   providerError: string | null
-  kitMergeSyncStatus: KitMergePropertySyncStatus
-  kitMergePayload: KitNewsletterMergePropertyPayload | null
-  kitMergePayloadFingerprint: string | null
-  kitMergeProviderFieldIds: KitProviderFieldIdentifierMap
-  kitMergeLastSyncedAt: string | null
-  kitMergeProviderError: string | null
-  kitMergeSyncState: KitMergePropertySyncState
-  campaignReady: boolean
   lastAttemptedAt: string | null
   sentAt: string | null
   createdAt: string

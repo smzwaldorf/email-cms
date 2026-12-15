@@ -3,19 +3,15 @@ import { describe, expect, it } from 'vitest'
 import { resolveEmailPlatformConfig } from '@/services/emailPlatform/config.ts'
 
 describe('resolveEmailPlatformConfig', () => {
-  it('uses defaults and accepts KIT_API_KEY', () => {
+  it('only needs the inbound webhook secret', () => {
     const config = resolveEmailPlatformConfig((key) => {
       const values: Record<string, string> = {
-        KIT_API_KEY: 'kit-token',
         KIT_WEBHOOK_SECRET: 'shared-secret',
       }
 
       return values[key]
     })
 
-    expect(config.apiBaseUrl).toBe('https://api.kit.com')
-    expect(config.apiToken).toBe('kit-token')
-    expect(config.classTagPrefix).toBe('class:')
     expect(config.maxAttempts).toBe(5)
     expect(config.webhookSecretHeader).toBe('x-kit-webhook-secret')
   })
@@ -30,7 +26,6 @@ describe('resolveEmailPlatformConfig', () => {
     expect(() =>
       resolveEmailPlatformConfig((key) => {
         const values: Record<string, string> = {
-          KIT_API_TOKEN: 'kit-token',
           KIT_WEBHOOK_SECRET: 'shared-secret',
           KIT_MAX_ATTEMPTS: '0',
         }

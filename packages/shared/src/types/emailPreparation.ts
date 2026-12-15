@@ -1,5 +1,4 @@
-import type { ComposePersonalizedEmailInput, PersonalizedEmailPayload } from '@/types/personalization'
-import type { KitPreparedRecipientMergeData } from '@/types/kitMergeProperties'
+import type { ComposePersonalizedEmailInput, PersonalizedEmailPayload } from './personalization'
 
 export type PreparationRecipientStatus = 'ready' | 'warning' | 'failed'
 
@@ -39,7 +38,6 @@ export interface PreparedRecipientRecord {
   guardianEmail: string
   status: PreparationRecipientStatus
   payload: PersonalizedEmailPayload
-  kitMergeData: KitPreparedRecipientMergeData
   findings: PreparationFinding[]
 }
 
@@ -61,7 +59,6 @@ export interface PreparationReviewSummary {
 export interface EmailContentPreparationJob {
   jobId: string
   createdAt: string
-  retryOfJobId: string | null
   pinnedInputs: PreparationPinnedInputReferences
   deterministicHash: string
   recipients: PreparedRecipientRecord[]
@@ -71,22 +68,4 @@ export interface EmailContentPreparationJob {
 export interface PrepareEmailContentInput extends ComposePersonalizedEmailInput {
   startedAt?: string
   preparationJobId?: string
-  retryOfJobId?: string
-}
-
-export interface PreparedRecipientPreview {
-  jobId: string
-  guardianId: string
-  subject: string
-  body: string
-  findings: PreparationFinding[]
-  status: PreparationRecipientStatus
-}
-
-export interface DeliveryHandoffContract {
-  jobId: string
-  deliverablePayloads: PersonalizedEmailPayload[]
-  readyPayloads: PersonalizedEmailPayload[]
-  nonReadyRecipients: PreparedRecipientRecord[]
-  failedRecipients: PreparedRecipientRecord[]
 }

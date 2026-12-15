@@ -6,20 +6,21 @@
  * Performance Target (SC-001): <500ms for 100 articles
  */
 
+import { placedArticle, type Placement } from './articleAudience'
 import { table, getSupabaseClient } from '#/lib/supabase'
 import type { ArticleRow, NewsletterRow } from '#/types/database'
 
 /** Row from `newsletter_articles` select with `articles!inner (*)` */
-interface NewsletterArticleJoinRow {
+interface NewsletterArticleJoinRow extends Placement {
   article_order: number
   articles: ArticleRow
 }
 
 /** Row from `newsletter_articles` with `newsletters!inner(...)` for week filter */
-interface NewsletterJunctionWithNewsletterRow {
+interface NewsletterJunctionWithNewsletterRow extends Placement {
   article_order: number
   newsletter_id: string
-  newsletters: Pick<NewsletterRow, 'week_number'> | null
+  newsletters: Pick<NewsletterRow, 'week_number' | 'status'> | null
 }
 
 /** Row from listing newsletters for an article (Supabase may nest as object or single-element array) */
@@ -152,7 +153,7 @@ export class ArticleService {
       const { data, error } = await supabase
         .from<NewsletterJunctionWithNewsletterRow>('newsletter_articles')
         .select(`
-          article_order,
+          article_order, targeting_mode, target_class_ids,
           articles!inner (*)
         `)
         .eq('newsletter_id', newsletter.id)
@@ -169,7 +170,7 @@ export class ArticleService {
       // Flatten the result and apply filters
       const junctionRows = (data || []) as unknown as NewsletterArticleJoinRow[]
       let articles = junctionRows.map((row) => ({
-        ...row.articles,
+        ...placedArticle(row.articles, row),
         // Add order from junction for convenience
         _junction_order: row.article_order,
       })) as ArticleRow[]
@@ -264,84 +265,28 @@ export class ArticleService {
         )
       }
 
-      // Build junction query - filter by week_number or newsletter id if provided
-      // If newsletterId is a UUID, we already have the ID - just verify it exists in junction
-      if (newsletterId && this.isUUID(newsletterId)) {
-        // Simple query - just check if the article is in this newsletter
-        const { data: junctionData, error: junctionError } = await supabase
-          .from<NewsletterJunctionWithNewsletterRow>('newsletter_articles')
-          .select('newsletter_id')
-          .eq('article_id', id)
-          .eq('newsletter_id', newsletterId)
-          .limit(1)
-          .maybeSingle()
-
-        if (junctionData && !junctionError) {
-          // Get week_number from newsletters table separately
-          const { data: newsletterData } = await supabase
-            .from('newsletters')
-            .select('week_number')
-            .eq('id', newsletterId)
-            .single()
-
-          return {
-            ...article,
-            newsletter_id: junctionData.newsletter_id,
-            week_number: newsletterData?.week_number ?? undefined
-          }
-        }
-      } else {
-        // Need to join to filter by week_number or get any association
-        let junctionQuery = supabase
-          .from<NewsletterJunctionWithNewsletterRow>('newsletter_articles')
-          .select('newsletter_id, newsletters!inner(id, week_number)')
-          .eq('article_id', id)
-
-        if (newsletterId) {
-          // Filter by week_number
-          junctionQuery = junctionQuery.eq('newsletters.week_number', newsletterId)
-        }
-
-        const { data: junctionData, error: junctionError } = await junctionQuery.limit(1).maybeSingle()
-
-        if (junctionData && !junctionError) {
-          const junction = junctionData as NewsletterJunctionWithNewsletterRow
-          return {
-            ...article,
-            newsletter_id: junction.newsletter_id,
-            week_number: junction.newsletters?.week_number ?? undefined,
-          }
-        }
-      }
-
-      // If filtered query failed but newsletterId was provided, 
-      // try fetching any newsletter association as fallback
+      const placements = supabase
+        .from<NewsletterJunctionWithNewsletterRow>('newsletter_articles')
+        .select('newsletter_id, targeting_mode, target_class_ids, newsletters!inner(id, week_number, status)')
+        .eq('article_id', id)
       if (newsletterId) {
-        console.warn(`[ArticleService] Junction query failed for ${newsletterId}, trying fallback...`)
-        const { data: fallbackData } = await supabase
-          .from<NewsletterJunctionWithNewsletterRow>('newsletter_articles')
-          .select('newsletter_id')
-          .eq('article_id', id)
-          .limit(1)
-          .maybeSingle()
-
-        if (fallbackData) {
-          // Get week_number from newsletters table
-          const { data: newsletterData } = await supabase
-            .from('newsletters')
-            .select('week_number')
-            .eq('id', fallbackData.newsletter_id)
-            .single()
-
-          return {
-            ...article,
-            newsletter_id: fallbackData.newsletter_id,
-            week_number: newsletterData?.week_number ?? undefined
-          }
-        }
+        placements.eq(this.isUUID(newsletterId) ? 'newsletter_id' : 'newsletters.week_number', newsletterId)
       }
-
-      return article
+      const { data, error } = await placements
+      if (error || (!data?.length && newsletterId)) {
+        throw new ArticleServiceError('Article is not in this newsletter', 'FETCH_ARTICLE_ERROR')
+      }
+      if (!data?.length) return article
+      // Standalone links and media may belong to more than one published issue.
+      const published = data.filter(row => row.newsletters?.status === 'published')
+      const first = published[0] ?? data[0]
+      const audiences = published.map(row => placedArticle(article, row))
+      const visible = audiences.find(row => row.visibility_type === 'public') ?? {
+        ...article,
+        visibility_type: 'class_restricted' as const,
+        restricted_to_classes: [...new Set(audiences.flatMap(row => row.restricted_to_classes ?? []))],
+      }
+      return { ...visible, newsletter_id: first.newsletter_id, week_number: first.newsletters?.week_number ?? undefined }
     } catch (err) {
       if (err instanceof ArticleServiceError) throw err
       throw new ArticleServiceError(

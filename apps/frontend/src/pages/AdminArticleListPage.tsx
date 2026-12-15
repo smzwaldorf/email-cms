@@ -17,6 +17,14 @@ import { NewsletterForm } from '@/components/admin/NewsletterForm'
 import { NewsletterWorkflowSteps, getNewsletterPreviewPath } from '@/components/admin/NewsletterWorkflowSteps'
 import { generateWeeklyUrl } from '@/utils/urlUtils'
 
+const BATCH_LABELS = {
+  queued: '等待寄送', preparing: '準備中', sending: '寄送中', completed: '處理完成',
+  completed_with_failures: '部分失敗', failed: '處理失敗',
+}
+const SEND_LABELS = {
+  pending: '等待寄送', handoff_pending: '等待郵件服務確認', sent: '郵件服務已接受', failed: '寄送失敗', skipped: '未寄送',
+}
+
 const EXCLUSION_REASON_LABELS: Record<string, string> = {
   family_inactive: '家庭已停用',
   no_active_enrollment: '沒有在學班級',
@@ -103,13 +111,8 @@ export function AdminArticleListPage() {
       setAvailableClasses(classes.map((classItem) => ({ id: classItem.id, name: classItem.name, legacyIds: classItem.legacyIds })))
       setAvailableFamilies(families.map((family) => ({ id: family.id, name: family.name })))
       setDeliveryBatches(batches)
-      const validBatchIds = new Set(batches.map((batch) => batch.id))
-      setBatchRecipientsByBatchId((prev) => Object.fromEntries(
-        Object.entries(prev).filter(([batchId]) => validBatchIds.has(batchId)),
-      ))
-      if (expandedBatchId && !validBatchIds.has(expandedBatchId)) {
-        setExpandedBatchId(null)
-      }
+      setBatchRecipientsByBatchId({})
+      setExpandedBatchId(null)
       setTargetingDrafts(
         articlesData.reduce(
           (acc, article) => {
@@ -207,12 +210,6 @@ export function AdminArticleListPage() {
   const handleToggleBatchRecipients = async (batchId: string) => {
     if (expandedBatchId === batchId) {
       setExpandedBatchId(null)
-      return
-    }
-
-    const cached = batchRecipientsByBatchId[batchId]
-    if (cached) {
-      setExpandedBatchId(batchId)
       return
     }
 
@@ -385,7 +382,7 @@ export function AdminArticleListPage() {
       setError(null)
       const updated = await adminService.publishNewsletterWithDelivery(newsletter.id, publishAudience)
       setNewsletter(updated)
-      setSuccessMessage('電子報已發布並啟動投遞批次')
+      setSuccessMessage('電子報已發布，郵件已排入佇列。')
       await loadData()
     } catch (err) {
       const message = err instanceof AdminServiceError ? err.message : '發布失敗'
@@ -396,22 +393,16 @@ export function AdminArticleListPage() {
   }
 
   const handleResendBatch = async (batchId: string) => {
-    if (!newsletter) return
+    if (!newsletter || !window.confirm('補發會再次寄信給符合資格的家長，包括已收到信件的人。確定要補發嗎？')) return
 
     try {
       setIsMutating(true)
       setError(null)
       const resendBatch = await adminService.createNewsletterResendBatch(batchId, publishAudience)
-      if (resendBatch.sentRecipients > 0) {
-        setSuccessMessage(`已建立補發批次，成功送達 ${resendBatch.sentRecipients} 筆`)
-      } else {
-        setError(
-          `補發批次已建立，但無可送達收件者（失敗 ${resendBatch.failedRecipients} 筆）。請查看收件者結果中的失敗原因。`,
-        )
-      }
+      setSuccessMessage(`補發已排入佇列，共 ${resendBatch.eligibleRecipients} 位收件者。`)
       await loadData()
     } catch (err) {
-      const message = err instanceof AdminServiceError ? err.message : '建立補發批次失敗'
+      const message = err instanceof Error ? err.message : '建立補發批次失敗'
       setError(message)
     } finally {
       setIsMutating(false)
@@ -480,7 +471,8 @@ export function AdminArticleListPage() {
       case 'failed':
         return 'bg-waldorf-rose-100 text-waldorf-rose-700'
       case 'queued':
-      case 'processing':
+      case 'preparing':
+      case 'sending':
         return 'bg-waldorf-peach-100 text-waldorf-peach-700'
       default:
         return 'bg-waldorf-cream-200 text-waldorf-clay-600'
@@ -533,7 +525,7 @@ export function AdminArticleListPage() {
             ? '調整模板的文章結構；由此模板建立的電子報會沿用這裡的編排。'
             : isDraft
               ? '第二步：加入並排序文章，接著預覽郵件，最後發布寄送。'
-              : '這份電子報已發布。可在下方查看投遞批次，或補發給尚未收到的家長。'
+              : '這份電子報已發布。可在下方查看投遞批次，或選擇要補發的對象。'
         }
         backLink={{
           to: isTemplate ? '/admin/templates' : '/admin',
@@ -1097,7 +1089,14 @@ export function AdminArticleListPage() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className={sectionTitleClass}>投遞批次紀錄</h2>
                 {deliveryBatches.length > 0 && (
-                  <span className="text-sm text-waldorf-clay-500">{deliveryBatches.length} 個批次</span>
+                  <button type="button" className="text-sm underline" onClick={async () => {
+                    try {
+                      setDeliveryBatches(await adminService.fetchNewsletterDeliveryBatches(newsletter.id))
+                      setExpandedBatchId(null)
+                    } catch {
+                      setError('無法更新投遞狀態')
+                    }
+                  }}>更新投遞狀態</button>
                 )}
               </div>
               {deliveryBatches.length === 0 ? (
@@ -1111,11 +1110,11 @@ export function AdminArticleListPage() {
                           {batch.trigger === 'publish' ? '發布批次' : '補發批次'}
                           <span className="ml-2 font-normal text-waldorf-clay-500">{new Date(batch.createdAt).toLocaleString('zh-TW')}</span>
                         </p>
-                        <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${getBatchStateStyle(batch.state)}`}>{batch.state}</span>
+                        <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${getBatchStateStyle(batch.state)}`}>{BATCH_LABELS[batch.state]}</span>
                       </div>
                       <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
                         <div className="rounded-lg bg-waldorf-sage-50 px-3 py-2">
-                          <p className="text-[11px] uppercase tracking-wider text-waldorf-sage-600">送達</p>
+                          <p className="text-[11px] uppercase tracking-wider text-waldorf-sage-600">郵件服務已接受</p>
                           <p className="text-lg font-semibold text-waldorf-sage-700">{batch.sentRecipients}</p>
                         </div>
                         <div className="rounded-lg bg-waldorf-cream-50 px-3 py-2">
@@ -1135,7 +1134,7 @@ export function AdminArticleListPage() {
                         <button
                           type="button"
                           onClick={() => handleResendBatch(batch.id)}
-                          disabled={isMutating}
+                          disabled={isMutating || ['queued', 'preparing', 'sending'].includes(batch.state)}
                           className="rounded-lg border border-waldorf-peach-300 px-3 py-1.5 text-xs font-medium text-waldorf-peach-700 hover:bg-waldorf-peach-50 disabled:opacity-50"
                         >
                           補發此批次（同一份電子報）
@@ -1164,7 +1163,7 @@ export function AdminArticleListPage() {
                                     {recipient.parentEmail ?? recipient.parentId ?? recipient.familyId}
                                   </p>
                                   <p className="text-waldorf-clay-500">
-                                    資格 {recipient.eligibilityStatus} / 準備 {recipient.preparationStatus} / 發送 {recipient.sendStatus}
+                                    {SEND_LABELS[recipient.sendStatus]}
                                   </p>
                                   {recipient.failureReason && (
                                     <p className="text-waldorf-rose-700">原因：{recipient.failureReason}</p>

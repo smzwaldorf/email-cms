@@ -1,7 +1,8 @@
+import { articleAudience, type Placement } from './articleAudience'
 import { currentDirectory, currentDeliveryContacts, classAliases, projectFamilyChildren, identityContext, withIdentityDirectory } from '#/services/identityDirectory'
 import { deliveryIdentityForSessionHash } from '#/session/http'
 import { runtimeEnvironment } from '#/runtime/environment'
-import type { SmzDirectoryGraph } from '#/auth'
+import { HttpError, type SmzDirectoryGraph } from '#/auth'
 import { composeTrackedEmail } from '#/services/emailTrackingComposer'
 import { DeliveryPolicyError } from '#/services/emailDeliveryPolicy'
 import { getSupabaseClient } from '#/lib/supabase'
@@ -12,9 +13,9 @@ import {
   formatArticleDisplayDate,
 } from '#/services/articleEmailPresentation'
 import { emailContentPreparationService } from '#/services/emailContentPreparationService'
-import { backendEmailPlatformService } from '#/services/emailPlatform/backendEmailPlatformService'
+import { backendEmailPlatformService, type SendNewsletterRequest } from '#/services/emailPlatform/backendEmailPlatformService'
 import { coerceEmailTemplateBlocks } from '#/services/emailTemplateBlocks'
-import { resolveAuthPreviewFamily } from '#/services/authDirectoryPreview'
+import { previewGuardian, compositionClasses } from '#/services/authDirectoryPreview'
 import { composePersonalizedEmails } from '#/services/personalizedEmailComposer'
 import { replaceEmailStorageTokens } from '#/utils/contentParser'
 import type {
@@ -27,19 +28,13 @@ import type {
   ResendDeliveryRequest,
 } from '#/types/emailDelivery'
 import type {
+  ArticleRow,
   NewsletterDeliveryBatchRecipientRow,
   NewsletterDeliveryBatchRow,
   NewsletterRow,
 } from '#/types/database'
 import type { PreparationFinding } from '#/types/emailPreparation'
 import type {
-  KitMergePropertySyncState,
-  KitMergePropertySyncStatus,
-  KitNewsletterMergePropertyPayload,
-  KitProviderFieldIdentifierMap,
-} from '#/types/kitMergeProperties'
-import type {
-  PersonalizationInputClass,
   PersonalizationInputGuardian,
   PersonalizationInputNewsletter,
   PersonalizationInputTemplate,
@@ -59,35 +54,26 @@ export interface RecipientEligibilityInput {
   classIds: string[]
 }
 
-interface NewsletterArticleJoinRow {
-  article_order: number
-  targeting_mode?: 'shared' | 'targeted' | null
-  target_class_ids?: string[] | null
-  articles?: {
-    id: string
-    short_id?: string | null
-    title?: string | null
-    content: string
-  } | Array<{
-    id: string
-    short_id?: string | null
-    title?: string | null
-    content: string
-  }> | null
-}
+type EmailArticle = Pick<ArticleRow, 'id' | 'short_id' | 'title' | 'content' | 'visibility_type' |
+  'restricted_to_classes' | 'deleted_at' | 'status'>
 
-const PREVIEW_GUARDIAN_EMAIL = 'preview@example.invalid'
+interface NewsletterArticleJoinRow extends Placement {
+  article_order: number
+  articles?: EmailArticle | EmailArticle[] | null
+}
 
 function asArrayValue<T>(value: T | T[] | null | undefined): T[] {
   if (value == null) return []
   return Array.isArray(value) ? value : [value]
 }
 
-function generateJourneyCorrelationId(): string {
-  return `journey-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+// Older batches have one family per recipient. New batches pin any additional
+// families so a later directory change cannot silently expand the audience.
+function recipientFamilies(metadata: Record<string, unknown>, row: { parent_id?: string | null; family_id: string }): string[] {
+  const families = metadata.families_by_parent as Record<string, string[]> | undefined
+  return (row.parent_id && families?.[row.parent_id]) || [row.family_id]
 }
 
-// PostgreSQL returns timestamptz as Date, while persisted revision IDs are text.
 function canonicalNewsletterRevision(value: string | Date): string {
   const date = value instanceof Date ? value : new Date(value)
   return Number.isNaN(date.getTime()) ? String(value) : date.toISOString()
@@ -206,34 +192,6 @@ export function filterAudienceCandidateFamilyIds(
   return candidates.map((candidate) => candidate.familyId)
 }
 
-/**
- * Targeted rows must name at least one class. Returning null means the row is
- * explicitly shared; malformed targeted rows fail closed instead of becoming
- * shared content for every family.
- */
-export function resolveArticleTargetClassIds(input: {
-  articleId: string
-  targetingMode?: 'shared' | 'targeted' | null
-  targetClassIds?: string[] | null
-}): string[] | null {
-  if (input.targetingMode !== 'targeted') return null
-  const targetClassIds = input.targetClassIds?.filter((classId) => typeof classId === 'string' && classId.length > 0) ?? []
-  if (targetClassIds.length === 0) {
-    throw new Error(`Newsletter article ${input.articleId} is targeted but has no class targets`)
-  }
-  return targetClassIds
-}
-
-export function selectCampaignReadyDeliveryRecipients(
-  recipients: NewsletterDeliveryRecipient[],
-): NewsletterDeliveryRecipient[] {
-  return recipients.filter((recipient) =>
-    recipient.preparationStatus === 'ready' &&
-    recipient.kitMergeSyncStatus === 'synced' &&
-    recipient.campaignReady,
-  )
-}
-
 function mapBatchRow(row: NewsletterDeliveryBatchRow): NewsletterDeliveryBatch {
   return {
     id: row.id,
@@ -263,21 +221,6 @@ function mapBatchRow(row: NewsletterDeliveryBatchRow): NewsletterDeliveryBatch {
 }
 
 function mapRecipientRow(row: NewsletterDeliveryBatchRecipientRow): NewsletterDeliveryRecipient {
-  const kitMergeSyncStatus: KitMergePropertySyncStatus = row.kit_merge_sync_status ?? 'pending'
-  const kitMergeProviderFieldIds = (row.kit_merge_provider_field_ids ?? {}) as KitProviderFieldIdentifierMap
-  const kitMergeSyncState: KitMergePropertySyncState = {
-    status: kitMergeSyncStatus,
-    payloadFingerprint: row.kit_merge_payload_fingerprint ?? null,
-    lastSuccessfulPayloadFingerprint:
-      kitMergeSyncStatus === 'synced' ? row.kit_merge_payload_fingerprint ?? null : null,
-    lastSuccessfulSyncedAt: row.kit_merge_last_synced_at ?? null,
-    providerFieldIdentifiers: kitMergeProviderFieldIds,
-    providerError: row.kit_merge_provider_error ?? null,
-    validationErrors: [],
-    driftReason: kitMergeSyncStatus === 'drifted' ? 'payload_fingerprint_changed' : null,
-    campaignReady: row.campaign_ready ?? false,
-  }
-
   return {
     id: row.id,
     batchId: row.batch_id,
@@ -293,14 +236,6 @@ function mapRecipientRow(row: NewsletterDeliveryBatchRecipientRow): NewsletterDe
     journeyCorrelationId: row.journey_correlation_id,
     providerMessageId: row.provider_message_id ?? null,
     providerError: row.provider_error ?? null,
-    kitMergeSyncStatus,
-    kitMergePayload: (row.kit_merge_payload ?? null) as KitNewsletterMergePropertyPayload | null,
-    kitMergePayloadFingerprint: row.kit_merge_payload_fingerprint ?? null,
-    kitMergeProviderFieldIds,
-    kitMergeLastSyncedAt: row.kit_merge_last_synced_at ?? null,
-    kitMergeProviderError: row.kit_merge_provider_error ?? null,
-    kitMergeSyncState,
-    campaignReady: row.campaign_ready ?? false,
     lastAttemptedAt: row.last_attempted_at ?? null,
     sentAt: row.sent_at ?? null,
     createdAt: row.created_at,
@@ -325,53 +260,39 @@ class NewsletterDeliveryService {
     }
   }
 
-  private async sendPreparedBatchViaResend(input: {
-    batchId: string
-    newsletterId: string
-    expectedDirectory: string
-    recipients: Array<{
-      recipientId: string
-      familyId: string
-      parentEmail: string | null
-      journeyCorrelationId: string
-      subject: string
-      htmlContent: string
-    }>
-  }): Promise<{
-    providerMessageId: string | null
-    providerMessageIds: Record<string, string>
-    sentRecipientIds: string[]
-    failedRecipients: Array<{ recipientId: string; error: string }>
-  }> {
-    try {
-      const contacts=await currentDeliveryContacts()
-      if(JSON.stringify(await currentDirectory())!==input.expectedDirectory) throw new Error('Directory changed during preparation; review and prepare again')
-      for(const recipient of input.recipients) if(!contacts.some(c=>c.email===recipient.parentEmail && c.families.some(f=>f.familyId===recipient.familyId))) throw new Error('Recipient access or address changed; review and prepare again')
-      const families=await this.loadFamiliesWithEnrollments(input.recipients.map(r=>r.familyId))
-      if(input.recipients.some(r=>!families.some(f=>f.id===r.familyId && validateRecipientEligibility(f).eligible))) throw new Error('Recipient consent or eligibility changed')
-    } catch(error) { throw new DeliveryPolicyError(error instanceof Error ? error.message : String(error)) }
-    const data = await backendEmailPlatformService.sendNewsletter({
-      batchId: input.batchId,
-      newsletterId: input.newsletterId,
-      recipients: input.recipients,
-    })
-
-    return {
-      providerMessageId: data.providerMessageId ?? null,
-      providerMessageIds: data.providerMessageIds ?? {},
-      sentRecipientIds: data.sentRecipientIds,
-      failedRecipients: data.failedRecipients,
+  private async sendPreparedBatchViaResend(input: SendNewsletterRequest & { expectedDirectory: string }): Promise<void> {
+    const contacts = await currentDeliveryContacts()
+    const directory = await currentDirectory()
+    if (JSON.stringify(directory) !== input.expectedDirectory) {
+      throw new DeliveryPolicyError('Directory changed during preparation; review and prepare again')
     }
+    const families = await this.loadFamiliesWithEnrollments(input.recipients.flatMap(r => r.familyIds), directory)
+    const eligible = new Set(families.filter(f => validateRecipientEligibility(f).eligible).map(f => f.id))
+    for (const recipient of input.recipients) {
+      for (const id of recipient.familyIds) {
+        if (!contacts.some(c => c.personId === recipient.parentId && c.email === recipient.parentEmail &&
+          c.families.some(f => f.familyId === id))) {
+          throw new DeliveryPolicyError('Recipient access or address changed; review and prepare again')
+        }
+        if (!eligible.has(id)) throw new DeliveryPolicyError('Recipient consent or eligibility changed')
+      }
+    }
+    await backendEmailPlatformService.sendNewsletter(input)
   }
 
-  private async loadFamiliesWithEnrollments(candidateFamilyIds?: string[]): Promise<FamilyWithEnrollments[]> {
-    const directory=await currentDirectory()
-    const aliases=await classAliases(directory)
-    const {data:preferences,error}=await getSupabaseClient().from('newsletter_family_preferences').select('family_id,auth_family_id,newsletter_subscription_status')
-    if(error) throw new Error(`Failed to load newsletter preferences: ${error.message}`)
-    return directory.families.filter(f=>!candidateFamilyIds?.length || candidateFamilyIds.includes(f.id)).map(f=>({
-      id:f.id,is_active:true,newsletter_subscription_status:effectiveSubscriptionStatus(((preferences??[]) as Array<{auth_family_id:string;newsletter_subscription_status:string}>).find(p=>p.auth_family_id===f.id)?.newsletter_subscription_status),
-      classIds:[...new Set(projectFamilyChildren(directory,f.id,aliases).map(c=>c.classId))],
+  private async loadFamiliesWithEnrollments(candidateFamilyIds?: string[], snapshot?: SmzDirectoryGraph): Promise<FamilyWithEnrollments[]> {
+    const directory = snapshot ?? await currentDirectory()
+    const aliases = await classAliases(directory)
+    const { data, error } = await getSupabaseClient()
+      .from<{ auth_family_id: string | null; newsletter_subscription_status: string }>('newsletter_family_preferences')
+      .select('auth_family_id, newsletter_subscription_status')
+    if (error) throw new Error(`Failed to load newsletter preferences: ${error.message}`)
+    const statuses = new Map((data ?? []).map(p => [p.auth_family_id, p.newsletter_subscription_status]))
+    const selected = candidateFamilyIds && new Set(candidateFamilyIds)
+    return directory.families.filter(f => !selected || selected.has(f.id)).map(f => ({
+      id: f.id, is_active: true,
+      newsletter_subscription_status: effectiveSubscriptionStatus(statuses.get(f.id)),
+      classIds: [...new Set(projectFamilyChildren(directory, f.id, aliases).map(c => c.classId))],
     }))
   }
 
@@ -380,10 +301,7 @@ class NewsletterDeliveryService {
     options?: { constrainedFamilyIds?: string[] },
   ): Promise<DeliveryAudienceSummary & { recipients: DeliveryAudienceRecipient[] }> {
     const selection = defaultAudienceSelection(selectionInput)
-    const constrainedFamilyIds = options?.constrainedFamilyIds ?? []
-    const families = await this.loadFamiliesWithEnrollments(
-      constrainedFamilyIds.length > 0 ? constrainedFamilyIds : undefined,
-    )
+    const families = await this.loadFamiliesWithEnrollments(options?.constrainedFamilyIds)
 
     const candidateFamilyIds = new Set(
       filterAudienceCandidateFamilyIds(
@@ -393,71 +311,49 @@ class NewsletterDeliveryService {
     )
     const candidates = families.filter((family) => candidateFamilyIds.has(family.id))
 
-    const contacts=await currentDeliveryContacts()
-    const parentEmailById=new Map(contacts.map(c=>[c.personId,c.email]))
-    const parentIdsByFamily=new Map<string,string[]>()
-    for(const contact of contacts) for(const family of contact.families) parentIdsByFamily.set(family.familyId,[...(parentIdsByFamily.get(family.familyId)??[]),contact.personId])
-
-    const recipients = candidates.flatMap<DeliveryAudienceRecipient>((family) => {
-      const eligibility = validateRecipientEligibility(family)
+    const contacts = await currentDeliveryContacts()
+    const parents = new Map<string, DeliveryAudienceRecipient>()
+    const excluded: DeliveryAudienceRecipient[] = []
+    const eligibleFamilyIds: string[] = []
+    for (const family of candidates) {
       const base = {
         familyId: family.id,
+        familyIds: [family.id],
         classIds: family.classIds,
         isActive: family.is_active,
-        subscriptionStatus: effectiveSubscriptionStatus(family.newsletter_subscription_status) as DeliveryAudienceRecipient['subscriptionStatus'],
+        subscriptionStatus: effectiveSubscriptionStatus(family.newsletter_subscription_status),
         hasEnrollment: family.classIds.length > 0,
       }
-
-      if (!eligibility.eligible) {
-        return [{
-          ...base,
-          parentId: null,
-          parentEmail: null,
-          eligibilityStatus: 'ineligible',
-          eligibilityReason: eligibility.reason,
-        }]
+      const eligibility = validateRecipientEligibility(family)
+      const guardians = contacts.filter(c => c.email && c.families.some(f => f.familyId === family.id))
+      if (!eligibility.eligible || !guardians.length) {
+        excluded.push({ ...base, parentId: null, parentEmail: null, eligibilityStatus: 'ineligible',
+          eligibilityReason: eligibility.reason ?? 'missing_parent_guardian_email' })
+        continue
       }
-
-      const parentIdsForFamily = Array.from(new Set(parentIdsByFamily.get(family.id) ?? []))
-      const parents = parentIdsForFamily
-        .map((parentId) => ({ parentId, parentEmail: parentEmailById.get(parentId) ?? null }))
-        .filter((parent) => !!parent.parentEmail)
-
-      if (parents.length === 0) {
-        return [{
-          ...base,
-          parentId: null,
-          parentEmail: null,
-          eligibilityStatus: 'ineligible',
-          eligibilityReason: 'missing_parent_guardian_email',
-        }]
+      eligibleFamilyIds.push(family.id)
+      for (const { personId, email } of guardians) {
+        const previous = parents.get(personId)
+        if (previous) {
+          if (previous.parentEmail !== email) throw new Error('Conflicting delivery addresses for one parent')
+          if (!previous.familyIds.includes(family.id)) previous.familyIds.push(family.id)
+          previous.classIds = [...new Set([...previous.classIds, ...family.classIds])]
+        } else {
+          parents.set(personId, { ...base, familyIds: [family.id], parentId: personId,
+            parentEmail: email, eligibilityStatus: 'eligible', eligibilityReason: null })
+        }
       }
-
-      return parents.map((parent) => ({
-        ...base,
-        parentId: parent.parentId,
-        parentEmail: parent.parentEmail,
-        eligibilityStatus: 'eligible' as const,
-        eligibilityReason: null,
-      }))
-    })
-
-    const eligibleFamilyIds = Array.from(new Set(recipients
-      .filter((recipient) => recipient.eligibilityStatus === 'eligible')
-      .map((recipient) => recipient.familyId)))
-    const ineligibleFamilyIds = Array.from(new Set(recipients
-      .filter((recipient) => recipient.eligibilityStatus === 'ineligible')
-      .map((recipient) => recipient.familyId)))
+    }
 
     return {
       selection,
-      recipients,
+      recipients: [...parents.values(), ...excluded],
       totalCandidates: candidates.length,
       eligibleCount: eligibleFamilyIds.length,
-      ineligibleCount: ineligibleFamilyIds.length,
-      candidateFamilyIds: candidates.map((family) => family.id),
+      ineligibleCount: excluded.length,
+      candidateFamilyIds: candidates.map(f => f.id),
       eligibleFamilyIds,
-      ineligibleFamilyIds,
+      ineligibleFamilyIds: excluded.map(f => f.familyId),
     }
   }
 
@@ -544,32 +440,7 @@ class NewsletterDeliveryService {
     }
   }
 
-  /**
-   * Build a `PrepareEmailContentInput`-compatible composition for a single
-   * (newsletter × family × template) tuple without touching delivery batches.
-   * Used by the admin "Apply for merge" preview to render exactly what the
-   * recipient would receive at send time. When an Auth directory is supplied,
-   * its already-scoped family/child/class graph is the only source of preview
-   * membership scope; local delivery rows are intentionally not consulted.
-   */
-  private async loadAuthDirectoryPreviewInputs(directory: SmzDirectoryGraph, familyId: string): Promise<{
-    guardianId: string
-    guardianEmail: string
-    children: Array<{ studentId: string; studentName: string | null; classId: string }>
-    classes: PersonalizationInputClass[]
-    missingClassCodes: string[]
-  }> {
-    const scope = resolveAuthPreviewFamily(directory, familyId)
-    if (!scope) {
-      throw new Error(`SMZ family ${familyId} was not found in the current directory scope`)
-    }
-
-    const aliases=await classAliases(directory)
-    return { guardianId:scope.guardianId,guardianEmail:PREVIEW_GUARDIAN_EMAIL,
-      children:projectFamilyChildren(directory,familyId,aliases),
-      classes:aliases.map(c=>({id:c.id,classCode:c.code,className:c.name,canonicalSortKey:c.code})),missingClassCodes:[] }
-  }
-
+  /** Preview one family. Delivery can combine multiple eligible families for a parent. */
   async previewPersonalizationForFamily(args: {
     newsletterId: string
     familyId: string
@@ -592,26 +463,8 @@ class NewsletterDeliveryService {
       throw new Error(`Failed to load newsletter for preview: ${newsletterError?.message ?? 'not found'}`)
     }
 
-    let guardianId = `preview:${args.familyId}`
-    const parentEmail: string | null = null
-    let guardians: PersonalizationInputGuardian[]
-    let classes: PersonalizationInputClass[]
-    let missingClassCodes: string[] = []
-    if (args.directory) {
-      const directoryInputs = await this.loadAuthDirectoryPreviewInputs(args.directory, args.familyId)
-      guardianId = directoryInputs.guardianId
-      guardians = [{
-        guardianId,
-        guardianEmail: directoryInputs.guardianEmail,
-        familyId: args.familyId,
-        children: directoryInputs.children,
-      }]
-      classes = directoryInputs.classes
-      missingClassCodes = directoryInputs.missingClassCodes
-    } else {
-      throw new Error('A current Auth directory is required for preview')
-    }
-
+    if (!args.directory) throw new Error('A current Auth directory is required for preview')
+    const aliases = await classAliases(args.directory)
     const template = args.templateId
       ? await this.resolveTemplateInputForPreview(args.templateId)
       : await this.resolveActiveTemplate()
@@ -620,26 +473,17 @@ class NewsletterDeliveryService {
       rulesVersion: 'v1',
       newsletter: personalizationNewsletter,
       template,
-      classes,
-      guardians,
+      classes: compositionClasses(aliases),
+      guardians: [previewGuardian(args.directory, args.familyId, aliases)],
     })
-    for (const classCode of missingClassCodes) {
-      composition.warnings.push({
-        code: 'missing_class_mapping',
-        guardianId,
-        message: `Class mapping is missing for class '${classCode}'.`,
-        details: { classCode },
-      })
-    }
     const payload = composition.payloads[0]
-    let renderedBody = payload?.renderedBody ?? ''
-    renderedBody = await replaceEmailStorageTokens(renderedBody)
+    const renderedBody = await replaceEmailStorageTokens(payload?.renderedBody ?? '')
     return {
       renderedSubject: payload?.renderedSubject ?? '',
       renderedBody,
       warnings: composition.warnings,
       template,
-      guardianEmail: parentEmail,
+      guardianEmail: null,
     }
   }
 
@@ -649,7 +493,7 @@ class NewsletterDeliveryService {
     const supabase = getSupabaseClient()
     const { data, error } = await supabase
       .from('newsletter_articles')
-      .select('article_order, targeting_mode, target_class_ids, articles!inner(id, short_id, title, content)')
+      .select('article_order, targeting_mode, target_class_ids, articles!inner(id, short_id, title, content, status, deleted_at, visibility_type, restricted_to_classes)')
       .eq('newsletter_id', newsletter.id)
       .order('article_order', { ascending: true })
 
@@ -673,7 +517,8 @@ class NewsletterDeliveryService {
     const classBlocks: PersonalizationInputNewsletter['classBlocks'] = []
     for (const row of rows) {
       const article = asArrayValue(row.articles)[0]
-      if (!article) continue
+      if (!article || article.deleted_at || article.status === 'archived') continue
+      if (newsletter.status === 'published' && article.status !== 'published') continue
       const block = {
         blockId: article.id,
         title: article.title ?? null,
@@ -685,11 +530,10 @@ class NewsletterDeliveryService {
         editorialOrder: row.article_order,
         personalizationKey: `article:${article.id}`,
       }
-      const targetClassIds = resolveArticleTargetClassIds({
-        articleId: article.id,
-        targetingMode: row.targeting_mode,
-        targetClassIds: row.target_class_ids,
-      })
+      const targetClassIds = articleAudience(article, row)
+      if (targetClassIds?.length === 0) {
+        throw new Error(`Newsletter article ${article.id} has no permitted target classes`)
+      }
       if (targetClassIds === null) {
         sharedBlocks.push(block)
         continue
@@ -734,28 +578,40 @@ class NewsletterDeliveryService {
     return weekly
   }
 
-  private async loadGuardianInputs(recipientRows: NewsletterDeliveryBatchRecipientRow[]): Promise<{
-    guardians: PersonalizationInputGuardian[]
-    classes: PersonalizationInputClass[]
-  }> {
-    const directory=await currentDirectory()
-    const aliases=await classAliases(directory)
-    const contacts=await currentDeliveryContacts()
-    const authorizedRows=recipientRows.filter(row=>contacts.some(c=>c.personId===row.parent_id && c.email===row.parent_email && c.families.some(f=>f.familyId===row.family_id)))
-    for(const row of recipientRows.filter(r=>!authorizedRows.includes(r) && r.send_status!=='sent')) {
-      const {error}=await getSupabaseClient().from('newsletter_delivery_batch_recipients').update({preparation_status:'failed',send_status:'skipped',failure_reason:'recipient_access_or_address_changed'}).eq('id',row.id)
-      if(error) throw new Error('Could not record revoked recipient: '+error.message)
+  private async loadGuardianInputs(
+    recipientRows: NewsletterDeliveryBatchRecipientRow[],
+    snapshot?: SmzDirectoryGraph,
+    metadata: Record<string, unknown> = {},
+  ) {
+    const directory = snapshot ?? await currentDirectory()
+    const aliases = await classAliases(directory)
+    const contacts = await currentDeliveryContacts()
+    const guardians: PersonalizationInputGuardian[] = []
+    for (const row of recipientRows) {
+      const ids = recipientFamilies(metadata, row)
+      const authorized = ids.every(id => contacts.some(c => c.personId === row.parent_id &&
+        c.email === row.parent_email && c.families.some(f => f.familyId === id)))
+      if (!authorized) {
+        const { error } = await getSupabaseClient().from('newsletter_delivery_batch_recipients')
+          .update({ preparation_status: 'failed', send_status: 'skipped', failure_reason: 'recipient_access_or_address_changed' })
+          .eq('id', row.id)
+        if (error) throw new Error('Could not record revoked recipient: ' + error.message)
+        continue
+      }
+      guardians.push({
+        guardianId: row.id, guardianEmail: row.parent_email!, familyId: row.family_id,
+        children: ids.flatMap(id => projectFamilyChildren(directory, id, aliases)),
+      })
     }
-    return { guardians:authorizedRows.map(row=>({guardianId:row.id,guardianEmail:row.parent_email!,familyId:row.family_id,children:projectFamilyChildren(directory,row.family_id,aliases)})),
-      classes:aliases.map(c=>({id:c.id,classCode:c.code,className:c.name,canonicalSortKey:c.code})) }
+    return { guardians, classes: compositionClasses(aliases) }
   }
 
-  private async updateBatchAggregateState(batchId: string): Promise<void> {
+  private async updateBatchAggregateState(batch: NewsletterDeliveryBatch, failure?: string): Promise<void> {
     const supabase = getSupabaseClient()
     const { data: recipients, error: recipientError } = await supabase
       .from('newsletter_delivery_batch_recipients')
       .select('eligibility_status, preparation_status, send_status')
-      .eq('batch_id', batchId)
+      .eq('batch_id', batch.id)
     if (recipientError) {
       throw new Error(`Failed to summarize delivery recipient state: ${recipientError.message}`)
     }
@@ -778,7 +634,8 @@ class NewsletterDeliveryService {
     const { error: updateError } = await supabase
       .from('newsletter_delivery_batches')
       .update({
-        state,
+        state: failure ? 'failed' : state,
+        ...(failure ? { metadata: { ...batch.metadata, last_error: failure } } : {}),
         total_recipients: totalRecipients,
         eligible_recipients: eligibleRecipients,
         ready_recipients: readyRecipients,
@@ -786,7 +643,7 @@ class NewsletterDeliveryService {
         failed_recipients: failedRecipients,
         invalid_recipients: invalidRecipients,
       })
-      .eq('id', batchId)
+      .eq('id', batch.id)
     if (updateError) {
       throw new Error(`Failed to persist delivery batch aggregates: ${updateError.message}`)
     }
@@ -813,8 +670,9 @@ class NewsletterDeliveryService {
       if (eligibleRecipientRows.some(recipient => recipient.send_status === 'handoff_pending')) {
         throw new Error('Provider outcome is uncertain; reconcile the prior handoff before retrying')
       }
-      const expectedDirectory=JSON.stringify(await currentDirectory())
-      const { guardians, classes } = await this.loadGuardianInputs(eligibleRecipientRows)
+      const directory = await currentDirectory()
+      const pending = eligibleRecipientRows.filter(row => row.send_status === 'pending')
+      const { guardians, classes } = await this.loadGuardianInputs(pending, directory, batch.metadata)
       const template = batch.pinnedTemplateRevisionId
         ? await this.resolveTemplateRevision(batch.pinnedTemplateRevisionId)
         : undefined
@@ -847,156 +705,49 @@ class NewsletterDeliveryService {
         })
         .eq('id', batch.id)
 
-      const recipientsByGuardian = new Map(eligibleRecipientRows.map((recipient) => [recipient.id, recipient]))
-      const readyRecipientsToSend: Array<{
-        rowId: string
-        familyId: string
-        parentEmail: string | null
-        journeyCorrelationId: string
-        subject: string
-        htmlContent: string
-      }> = []
-
+      const recipientsByGuardian = new Map(pending.map(row => [row.id, row]))
+      const ready: SendNewsletterRequest['recipients'] = []
       for (const prepared of preparationJob.recipients) {
         const row = recipientsByGuardian.get(prepared.guardianId)
-        if (!row || row.send_status === 'sent') {
-          continue
-        }
-        const isDeliverable = prepared.status === 'ready'
-        const baseUpdates: Partial<NewsletterDeliveryBatchRecipientRow> = {
-          preparation_status: prepared.status,
-          prepared_payload: prepared.payload as unknown as Record<string, unknown>,
-          preparation_findings: prepared.findings as unknown as Record<string, unknown>[],
-          last_attempted_at: new Date().toISOString(),
-        }
-        let updates: Partial<NewsletterDeliveryBatchRecipientRow>
-        if (!isDeliverable) {
-          updates = {
-            ...baseUpdates,
-            send_status: 'failed',
-            failure_reason: prepared.findings.find((finding) => finding.severity === 'error')?.message
-              ?? (prepared.status === 'warning' ? 'recipient_not_ready' : 'preparation_failed'),
-            provider_message_id: null,
-            provider_error: prepared.status === 'warning' ? 'recipient_not_ready' : 'preparation_failed',
-            kit_merge_sync_status: 'skipped',
-            kit_merge_payload: null,
-            kit_merge_payload_fingerprint: null,
-            kit_merge_provider_error: prepared.status === 'warning' ? 'recipient_not_ready' : 'preparation_failed',
-            campaign_ready: false,
-            sent_at: null,
-          }
-        } else {
-          readyRecipientsToSend.push({
-            rowId: row.id,
-            familyId: row.family_id,
-            parentEmail: row.parent_email ?? null,
-            journeyCorrelationId: row.journey_correlation_id,
-            subject: prepared.payload.renderedSubject ?? '',
-            htmlContent: composeTrackedEmail({
-              html: prepared.payload.renderedBody ?? '', parentId: row.parent_id!,
-              newsletterId: newsletter.id, batchId: batch.id, recipientId: row.id,
-              journeyId: row.journey_correlation_id, appUrl: getPublicAppBaseUrl(),
-              blocks: [...prepared.payload.sharedBlocks, ...prepared.payload.classBlocks],
-            }),
+        if (!row) throw new Error('Prepared recipient is not in the current batch')
+        const failure = prepared.status === 'ready' ? null :
+          prepared.findings.find(finding => finding.severity === 'error')?.message ??
+          (prepared.status === 'warning' ? 'recipient_not_ready' : 'preparation_failed')
+        const { data, error } = await supabase.from('newsletter_delivery_batch_recipients')
+          .update({
+            preparation_status: prepared.status,
+            prepared_payload: prepared.payload,
+            preparation_findings: prepared.findings,
+            send_status: prepared.status === 'ready' ? 'pending' : 'failed',
+            failure_reason: failure,
           })
-          updates = {
-            ...baseUpdates,
-            send_status: 'handoff_pending',
-            failure_reason: null,
-            provider_message_id: null,
-            provider_error: null,
-            kit_merge_sync_status: 'syncing',
-            kit_merge_payload: prepared.kitMergeData as unknown as Record<string, unknown>,
-            kit_merge_payload_fingerprint: prepared.payload.input_fingerprint,
-            kit_merge_provider_error: null,
-            campaign_ready: false,
-            sent_at: null,
-          }
-        }
-        await supabase
-          .from('newsletter_delivery_batch_recipients')
-          .update(updates)
-          .eq('id', row.id)
-      }
-
-      if (readyRecipientsToSend.length > 0) {
-        try {
-          const sendResult = await this.sendPreparedBatchViaResend({
-            batchId: batch.id,
-            newsletterId: newsletter.id,
-            expectedDirectory,
-            recipients: readyRecipientsToSend.map((recipient) => ({
-              recipientId: recipient.rowId,
-              familyId: recipient.familyId,
-              parentEmail: recipient.parentEmail,
-              journeyCorrelationId: recipient.journeyCorrelationId,
-              subject: recipient.subject,
-              htmlContent: recipient.htmlContent,
-            })),
-          })
-
-          const failedByRecipientId = new Map(
-            sendResult.failedRecipients.map((entry) => [entry.recipientId, entry.error]),
-          )
-          const sentRecipientIds = new Set(sendResult.sentRecipientIds)
-          const sentAt = new Date().toISOString()
-
-          for (const recipient of readyRecipientsToSend) {
-            const recipientFailure = failedByRecipientId.get(recipient.rowId)
-              ?? (!sentRecipientIds.has(recipient.rowId) ? 'recipient_not_sent' : null)
-            const isSent = !recipientFailure
-            await supabase
-              .from('newsletter_delivery_batch_recipients')
-              .update({
-                send_status: isSent ? 'sent' : 'failed',
-                failure_reason: isSent ? null : recipientFailure,
-                provider_message_id: isSent ? (sendResult.providerMessageIds[recipient.rowId] ?? sendResult.providerMessageId) : null,
-                provider_error: isSent ? null : recipientFailure,
-                kit_merge_sync_status: isSent ? 'synced' : 'failed',
-                kit_merge_last_synced_at: isSent ? sentAt : null,
-                kit_merge_provider_error: isSent ? null : recipientFailure,
-                campaign_ready: isSent,
-                sent_at: isSent ? sentAt : null,
-                last_attempted_at: sentAt,
-              })
-              .eq('id', recipient.rowId)
-          }
-        } catch (sendError) {
-          const errorMessage = sendError instanceof Error ? sendError.message : String(sendError)
-          const attemptedAt = new Date().toISOString()
-          for (const recipient of readyRecipientsToSend) {
-            await supabase
-              .from('newsletter_delivery_batch_recipients')
-              .update({
-                send_status: sendError instanceof DeliveryPolicyError ? 'failed' : 'handoff_pending',
-                failure_reason: errorMessage,
-                provider_message_id: null,
-                provider_error: errorMessage,
-                kit_merge_sync_status: 'failed',
-                kit_merge_provider_error: errorMessage,
-                campaign_ready: false,
-                sent_at: null,
-                last_attempted_at: attemptedAt,
-              })
-              .eq('id', recipient.rowId)
-              .eq('send_status', 'handoff_pending')
-          }
-          throw sendError
-        }
-      }
-
-      await this.updateBatchAggregateState(batch.id)
-    } catch (error) {
-      await supabase
-        .from('newsletter_delivery_batches')
-        .update({
-          state: 'failed',
-          metadata: {
-            ...batch.metadata,
-            last_error: error instanceof Error ? error.message : String(error),
-          },
+          .eq('id', row.id).eq('send_status', 'pending').select('id').single()
+        if (error || !data) throw new Error('Could not persist prepared recipient')
+        if (prepared.status !== 'ready') continue
+        ready.push({
+          recipientId: row.id,
+          familyIds: recipientFamilies(batch.metadata, row),
+          parentId: row.parent_id!,
+          parentEmail: row.parent_email,
+          subject: prepared.payload.renderedSubject ?? '',
+          htmlContent: composeTrackedEmail({
+            html: prepared.payload.renderedBody ?? '', parentId: row.parent_id!,
+            newsletterId: newsletter.id, batchId: batch.id, recipientId: row.id,
+            journeyId: row.journey_correlation_id, appUrl: getPublicAppBaseUrl(),
+            blocks: [...prepared.payload.sharedBlocks, ...prepared.payload.classBlocks],
+          }),
         })
-        .eq('id', batch.id)
+      }
+
+      if (ready.length) {
+        await this.sendPreparedBatchViaResend({
+          batchId: batch.id, newsletterId: newsletter.id, recipients: ready,
+          expectedDirectory: JSON.stringify(directory),
+        })
+      }
+      await this.updateBatchAggregateState(batch)
+    } catch (error) {
+      await this.updateBatchAggregateState(batch, error instanceof Error ? error.message : String(error))
       throw error
     }
   }
@@ -1025,7 +776,12 @@ class NewsletterDeliveryService {
           : (audience.familyIds ?? []),
         parent_batch_id: parentBatchId,
         state: 'queued',
-        metadata: { identity_session_hash: identityContext().sessionId },
+        metadata: {
+          identity_session_hash: identityContext().sessionId,
+          families_by_parent: Object.fromEntries(audienceSummary.recipients
+            .filter(r => r.parentId && r.familyIds.length > 1)
+            .map(r => [r.parentId, r.familyIds])),
+        },
         pinned_newsletter_revision_id: canonicalNewsletterRevision(newsletter.updated_at),
         pinned_template_id: template?.templateId ?? null,
         pinned_template_revision_id: template?.templateRevisionId ?? null,
@@ -1047,7 +803,7 @@ class NewsletterDeliveryService {
       parent_id: recipient.parentId,
       parent_email: recipient.parentEmail,
       guardian_email: null,
-      journey_correlation_id: generateJourneyCorrelationId(),
+      journey_correlation_id: crypto.randomUUID(),
       eligibility_status: recipient.eligibilityStatus,
       preparation_status: recipient.eligibilityStatus === 'eligible' ? 'pending' : 'skipped',
       send_status: recipient.eligibilityStatus === 'eligible' ? 'pending' : 'skipped',
@@ -1158,21 +914,32 @@ class NewsletterDeliveryService {
       throw new Error(`Failed to load parent delivery batch: ${parentError?.message ?? 'not found'}`)
     }
 
+    if (['queued', 'preparing', 'sending'].includes(parentBatch.state)) {
+      throw new HttpError(409, '原批次仍在處理中，請稍後再試。')
+    }
+
     const { data: priorRecipients, error: priorRecipientError } = await supabase
       .from('newsletter_delivery_batch_recipients')
-      .select('family_id')
+      .select('family_id, parent_id, send_status')
       .eq('batch_id', request.parentBatchId)
       .eq('eligibility_status', 'eligible')
     if (priorRecipientError) {
       throw new Error(`Failed to load resend candidate recipients: ${priorRecipientError.message}`)
     }
     const priorCandidateFamilyIds = await this.resolveAuthFamilyIds(
-      Array.from(new Set((priorRecipients ?? []).map((recipient) => recipient.family_id))),
+      [...new Set((priorRecipients ?? []).flatMap(row => recipientFamilies(parentBatch.metadata ?? {}, row)))],
     )
     const resolvedAudience = await this.resolveAudience(request.audience, {
       constrainedFamilyIds: priorCandidateFamilyIds,
     })
+    const uncertain = new Set((priorRecipients ?? [])
+      .filter(row => row.send_status === 'handoff_pending')
+      .map(row => row.parent_id))
+    if (resolvedAudience.recipients.some(row => row.parentId && uncertain.has(row.parentId))) {
+      throw new HttpError(409, '有收件者的寄送結果尚未確認，請先與 Resend 核對再補發。')
+    }
 
+    if (!resolvedAudience.eligibleCount) throw new Error('No eligible parents in the selected delivery audience')
     const { data: newsletter, error: newsletterError } = await supabase
       .from('newsletters')
       .select('*')

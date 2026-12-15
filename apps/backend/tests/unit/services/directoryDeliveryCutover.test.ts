@@ -57,18 +57,43 @@ describe('revocation during preparation',()=>{
  it('does not call Resend when directory scope changes after render',async()=>{
  const send=vi.spyOn(backendEmailPlatformService,'sendNewsletter')
  const service=newsletterDeliveryService as unknown as {sendPreparedBatchViaResend(input:unknown):Promise<unknown>}
- await expect(withIdentityDirectory(context,()=>service.sendPreparedBatchViaResend({batchId:'b',newsletterId:'n',expectedDirectory:JSON.stringify({...graph,classMemberships:[]}),recipients:[{familyId:'f',parentEmail:'parent@example.test'}]}))).rejects.toThrow('Directory changed')
+ await expect(withIdentityDirectory(context,()=>service.sendPreparedBatchViaResend({batchId:'b',newsletterId:'n',expectedDirectory:JSON.stringify({...graph,classMemberships:[]}),recipients:[{parentId:'p',familyIds:['f'],parentEmail:'parent@example.test'}]}))).rejects.toThrow('Directory changed')
  expect(send).not.toHaveBeenCalled()
+ })
+ it('rechecks consent for every family before handing a merged email to Resend', async () => {
+   h.store!.rows('newsletter_family_preferences').push({ auth_family_id: 'friend', newsletter_subscription_status: 'unsubscribed' })
+   const send = vi.spyOn(backendEmailPlatformService, 'sendNewsletter')
+   const directory = { ...graph, familyMemberships: [...graph.familyMemberships, { ...graph.familyMemberships[0], familyId: 'friend' }] }
+   const contact = (await context.contacts())[0]
+   const merged = { ...context, directory: async () => directory, contacts: async () => [{
+     ...contact, families: [...contact.families, { ...contact.families[0], familyId: 'friend' }],
+   }] }
+   const service = newsletterDeliveryService as unknown as { sendPreparedBatchViaResend(input: unknown): Promise<void> }
+   await expect(withIdentityDirectory(merged, () => service.sendPreparedBatchViaResend({
+     batchId: 'b', newsletterId: 'n', expectedDirectory: JSON.stringify(directory),
+     recipients: [{ parentId: 'p', familyIds: ['f', 'friend'], parentEmail: contact.email }],
+   }))).rejects.toThrow('consent')
+   expect(send).not.toHaveBeenCalled()
  })
  it('does not call Resend when contacts revoke during preparation',async()=>{
  const send=vi.spyOn(backendEmailPlatformService,'sendNewsletter')
  const service=newsletterDeliveryService as unknown as {sendPreparedBatchViaResend(input:unknown):Promise<unknown>}
- await expect(withIdentityDirectory({...context,contacts:async()=>[]},()=>service.sendPreparedBatchViaResend({batchId:'b',newsletterId:'n',expectedDirectory:JSON.stringify(graph),recipients:[{familyId:'f',parentEmail:'parent@example.test'}]}))).rejects.toThrow('Recipient access')
+ await expect(withIdentityDirectory({...context,contacts:async()=>[]},()=>service.sendPreparedBatchViaResend({batchId:'b',newsletterId:'n',expectedDirectory:JSON.stringify(graph),recipients:[{parentId:'p',familyIds:['f'],parentEmail:'parent@example.test'}]}))).rejects.toThrow('Recipient access')
  expect(send).not.toHaveBeenCalled()
  })
 })
 
 describe('preview after table retirement',()=>{
+ it('never makes a restricted article public through a shared placement', async () => {
+   h.store!.tables.email_templates = []
+   Object.assign(h.store!.rows('newsletter_articles')[0], { targeting_mode: 'shared', target_class_ids: [] })
+   h.query.mockResolvedValue({ rows: [{ legacy_id: 'C6', auth_id: 'c' }] })
+   const preview = (familyId: string) => newsletterDeliveryService.previewPersonalizationForFamily({ newsletterId: 'n1', familyId, directory: graph })
+   expect((await preview('f')).renderedBody).toContain('Original note')
+   const other = await preview('friend')
+   expect(other.renderedBody).not.toContain('Original note')
+   expect(other.renderedBody).not.toContain('article-one')
+ })
  it('excludes the class article body and link for the other family',async()=>{
  h.store!.tables.email_templates=[]
  h.query.mockResolvedValue({rows:[{legacy_id:'C6',auth_id:'c'}]})

@@ -12,6 +12,10 @@ const mockNewsletterId1 = '11111111-1111-1111-1111-111111111111';
 const mockNewsletterId2 = '22222222-2222-2222-2222-222222222222';
 
 // Mock Hooks (Simplified for persistence verification)
+vi.mock('@/context/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 'admin', role: 'admin', roles: ['admin'], teacherClassIds: [] }, isAuthenticated: true }),
+}))
+
 vi.mock('@/hooks/useAnalyticsQuery', () => ({
     useAvailableWeeks: vi.fn(() => ({ 
         weeks: [

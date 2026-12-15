@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { mapAuthPreviewFamilyToCms, resolveAuthPreviewFamily } from '#/services/authDirectoryPreview'
+import { compositionClasses, previewGuardian } from '#/services/authDirectoryPreview'
 import { composePersonalizedEmails } from '#/services/personalizedEmailComposer'
 import type { SmzDirectoryGraph } from '#/auth'
 
@@ -31,10 +31,9 @@ const directory: SmzDirectoryGraph = {
   ],
 }
 
-const cmsClasses = [
-  { id: 'cms-class-a', class_code: 'A1', class_name: 'Class A', is_active: true },
-  { id: 'cms-class-b', class_code: 'B1', class_name: 'Class B', is_active: true },
-]
+const aliases = directory.classes.map(c => ({
+  id: c.id.replace('auth-', 'cms-'), authId: c.id, code: c.code, name: c.displayName,
+}))
 
 const newsletter = {
   newsletterId: 'newsletter-2025-W47',
@@ -47,25 +46,13 @@ const newsletter = {
 }
 
 function renderForFamily(familyId: string, template?: Parameters<typeof composePersonalizedEmails>[0]['template']): string {
-  const scope = resolveAuthPreviewFamily(directory, familyId)
-  if (!scope) throw new Error(`Missing fixture family ${familyId}`)
-  const mapped = mapAuthPreviewFamilyToCms(scope, cmsClasses)
+  const mapped = previewGuardian(directory, familyId, aliases)
   const result = composePersonalizedEmails({
     rulesVersion: 'v1',
     newsletter,
     template,
-    classes: cmsClasses.map((schoolClass) => ({
-      id: schoolClass.id,
-      classCode: schoolClass.class_code,
-      className: schoolClass.class_name,
-      canonicalSortKey: schoolClass.class_code,
-    })),
-    guardians: [{
-      guardianId: mapped.guardianId,
-      guardianEmail: 'preview@example.invalid',
-      familyId,
-      children: mapped.children,
-    }],
+    classes: compositionClasses(aliases),
+    guardians: [mapped],
   })
   return result.payloads[0]?.renderedBody ?? ''
 }
@@ -108,9 +95,7 @@ describe('Auth-backed preview directory scope', () => {
   })
 
   it('validates foreign targets against the catalogue without widening family entitlement', () => {
-    const scope = resolveAuthPreviewFamily(directory, 'auth-family-b')
-    if (!scope) throw new Error('Missing fixture family B')
-    const mapped = mapAuthPreviewFamilyToCms(scope, cmsClasses)
+    const mapped = previewGuardian(directory, 'auth-family-b', aliases)
     const result = composePersonalizedEmails({
       rulesVersion: 'v1',
       newsletter: {
@@ -120,18 +105,8 @@ describe('Auth-backed preview directory scope', () => {
           { blockId: 'unknown', classId: 'cms-class-unknown', title: 'Unknown', content: 'unknown-marker', url: 'https://example.test/unknown', editorialOrder: 4 },
         ],
       },
-      classes: cmsClasses.map((schoolClass) => ({
-        id: schoolClass.id,
-        classCode: schoolClass.class_code,
-        className: schoolClass.class_name,
-        canonicalSortKey: schoolClass.class_code,
-      })),
-      guardians: [{
-        guardianId: mapped.guardianId,
-        guardianEmail: 'preview@example.invalid',
-        familyId: 'auth-family-b',
-        children: mapped.children,
-      }],
+      classes: compositionClasses(aliases),
+      guardians: [mapped],
     })
     const body = result.payloads[0]?.renderedBody ?? ''
 
@@ -150,24 +125,12 @@ describe('Auth-backed preview directory scope', () => {
       families: [...directory.families, { id: 'auth-family-empty', code: 'F-E', displayName: 'Family Empty' }],
       familyMemberships: [...directory.familyMemberships, { familyId: 'auth-family-empty', personId: 'parent-b', relationship: 'guardian' }],
     }
-    const scope = resolveAuthPreviewFamily(zeroChildDirectory, 'auth-family-empty')
-    if (!scope) throw new Error('Missing zero-child fixture family')
-    const mapped = mapAuthPreviewFamilyToCms(scope, cmsClasses)
+    const mapped = previewGuardian(zeroChildDirectory, 'auth-family-empty', aliases)
     const result = composePersonalizedEmails({
       rulesVersion: 'v1',
       newsletter,
-      classes: cmsClasses.map((schoolClass) => ({
-        id: schoolClass.id,
-        classCode: schoolClass.class_code,
-        className: schoolClass.class_name,
-        canonicalSortKey: schoolClass.class_code,
-      })),
-      guardians: [{
-        guardianId: mapped.guardianId,
-        guardianEmail: 'preview@example.invalid',
-        familyId: 'auth-family-empty',
-        children: mapped.children,
-      }],
+      classes: compositionClasses(aliases),
+      guardians: [mapped],
     })
     const body = result.payloads[0]?.renderedBody ?? ''
 
