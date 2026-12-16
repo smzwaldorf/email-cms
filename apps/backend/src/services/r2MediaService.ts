@@ -144,9 +144,11 @@ export async function authorizeMediaRead(row: MediaRow, viewer: AuthenticatedVie
 }
 export async function signedMediaUrl(path: string, expiresIn = 300): Promise<string> {
   if (!Number.isInteger(expiresIn) || expiresIn < 1 || expiresIn > 60 * 60 * 24 * 30) throw new HttpError(400, 'Invalid media URL expiry')
+  return signMediaRow(await mediaForPath(path), expiresIn)
+}
+async function signMediaRow(row: MediaRow, expiresIn: number): Promise<string> {
   const config = mediaConfiguration()
-  const row = await mediaForPath(path)
-  const token = await new SignJWT({ path, bucket: config.bucket, environment: config.environment })
+  const token = await new SignJWT({ path: row.storage_path, bucket: config.bucket, environment: config.environment })
     .setProtectedHeader({ alg: 'HS256' }).setSubject(row.id).setAudience('cms-media').setIssuedAt().setExpirationTime(`${expiresIn}s`).sign(config.secret)
   return `${config.origin}/api/media/${row.id}/content?token=${encodeURIComponent(token)}`
 }
@@ -162,17 +164,29 @@ export async function verifyMediaToken(id: string, token: string): Promise<Media
 }
 
 
+function hasEmailApproval(row: MediaRow): boolean {
+  return Boolean(row.email_serving_enabled && row.email_approved_by && row.email_approved_at)
+}
+
 /** Email URLs have no bearer token or expiry. Approval intentionally grants public access. */
 export function permanentEmailMediaUrl(row: MediaRow): string {
   const config = mediaStorageConfiguration()
   if (row.storage_bucket !== config.bucket || row.storage_environment !== config.environment) throw new HttpError(404, 'Media not found')
-  if (!row.email_serving_enabled || !row.email_approved_by || !row.email_approved_at) throw new HttpError(409, `Media ${row.id} requires explicit public email approval`)
+  if (!hasEmailApproval(row)) throw new HttpError(409, `Media ${row.id} requires explicit public email approval`)
   const extension = uploadFormat(row.mime_type).extension
   return `${config.emailOrigin}/media/${row.id}.${extension}`
 }
 
 export async function emailMediaUrl(path: string): Promise<string> {
   return permanentEmailMediaUrl(await mediaForPath(path))
+}
+
+/** Only the authenticated admin preview may show a restricted image. */
+export async function emailPreviewImage(path: string) {
+  const row = await mediaForPath(path)
+  if (row.file_type !== 'image') throw new HttpError(400, 'Expected an email image')
+  if (hasEmailApproval(row)) return { url: permanentEmailMediaUrl(row), restrictedFile: null }
+  return { url: await signMediaRow(row, 300), restrictedFile: row.filename }
 }
 
 export async function setEmailMediaAccess(id: string, enabled: boolean, actor: AuthenticatedViewer): Promise<MediaRow> {
@@ -206,7 +220,7 @@ export async function serveEmailMedia(request: Request): Promise<Response> {
     AND to_jsonb(media_files)->>'email_approved_by' IS NOT NULL
     AND to_jsonb(media_files)->>'email_approved_at' IS NOT NULL`, [match[1], config.bucket, environments])
   const row = result.rows[0]
-  if (!row || !row.email_serving_enabled || !row.email_approved_by || !row.email_approved_at || row.storage_bucket !== config.bucket || !environments.includes(row.storage_environment ?? '') || uploadFormat(row.mime_type).extension !== match[2]) return missing()
+  if (!row || !hasEmailApproval(row) || row.storage_bucket !== config.bucket || !environments.includes(row.storage_environment ?? '') || uploadFormat(row.mime_type).extension !== match[2]) return missing()
   const range = mediaByteRange(request.headers.get('range') ?? undefined, Number(row.file_size))
   const object = await mediaBucket().get(row.storage_path, range ? { range } : undefined)
   if (!object) return missing()

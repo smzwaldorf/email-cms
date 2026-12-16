@@ -17,7 +17,7 @@ import { backendEmailPlatformService, type SendNewsletterRequest } from '#/servi
 import { coerceEmailTemplateBlocks } from '#/services/emailTemplateBlocks'
 import { previewGuardian, compositionClasses } from '#/services/authDirectoryPreview'
 import { composePersonalizedEmails } from '#/services/personalizedEmailComposer'
-import { replaceEmailStorageTokens } from '#/utils/contentParser'
+import { resolveEmailPreviewMedia } from '#/utils/contentParser'
 import type {
   DeliveryAudienceRecipient,
   DeliveryAudienceSelection,
@@ -449,6 +449,7 @@ class NewsletterDeliveryService {
   }): Promise<{
     renderedSubject: string
     renderedBody: string
+    restrictedImages: string[]
     warnings: PersonalizationWarning[]
     template: PersonalizationInputTemplate | undefined
     guardianEmail: string | null
@@ -477,10 +478,10 @@ class NewsletterDeliveryService {
       guardians: [previewGuardian(args.directory, args.familyId, aliases)],
     })
     const payload = composition.payloads[0]
-    const renderedBody = await replaceEmailStorageTokens(payload?.renderedBody ?? '')
+    const media = await resolveEmailPreviewMedia(payload?.renderedBody ?? '')
     return {
       renderedSubject: payload?.renderedSubject ?? '',
-      renderedBody,
+      ...media,
       warnings: composition.warnings,
       template,
       guardianEmail: null,

@@ -1,12 +1,34 @@
 /**
  * Pure helpers that turn CMS article/newsletter data into presentation values
  * consumed by email templates (`article.image_url`, `article.date`, …).
- *
- * Kept dependency-free so the delivery service and tests can share them.
  */
+import { parseHTML } from 'linkedom'
 
-const HTML_IMG_SRC_PATTERN = /<img[^>]*\ssrc\s*=\s*["']([^"']+)["'][^>]*>/i
 const MARKDOWN_IMAGE_PATTERN = /!\[[^\]]*\]\(([^()\s]+)(?:\s+"[^"]*")?\)/
+
+// TipTap stores the canonical key in data-storage-src and leaves src empty.
+// linkedom preserves attribute casing in older imported HTML.
+function imageSource(image: Element): string | undefined {
+  const attributes = image.getAttributeNames()
+  const value = (name: string) => image.getAttribute(attributes.find(key => key.toLowerCase() === name) ?? name)?.trim()
+  const stored = value('data-storage-src')
+  return stored?.startsWith('storage://media/') ? stored : value('src')
+}
+
+/** Full-article layouts also need real img sources before email media resolution. */
+export function restoreArticleImageSources(html: string): string {
+  if (!/data-storage-src/i.test(html)) return html
+  const { document } = parseHTML(html)
+  for (const image of Array.from(document.querySelectorAll('img'))) {
+    const src = imageSource(image)
+    if (!src?.startsWith('storage://media/')) continue
+    for (const key of image.getAttributeNames()) {
+      if (['data-storage-src', 'src'].includes(key.toLowerCase())) image.removeAttribute(key)
+    }
+    image.setAttribute('src', src)
+  }
+  return document.toString()
+}
 
 /**
  * Extract the first inline image URL from article content (TipTap HTML or
@@ -17,9 +39,12 @@ export function extractFirstArticleImageUrl(content: string | null | undefined):
   if (!content) {
     return null
   }
-  const htmlMatch = content.match(HTML_IMG_SRC_PATTERN)
-  if (htmlMatch?.[1]) {
-    return htmlMatch[1]
+  if (/<img\b/i.test(content)) {
+    const { document } = parseHTML(content)
+    for (const image of Array.from(document.querySelectorAll('img'))) {
+      const src = imageSource(image)
+      if (src && !/["'<>]/.test(src)) return src
+    }
   }
   const markdownMatch = content.match(MARKDOWN_IMAGE_PATTERN)
   if (markdownMatch?.[1]) {

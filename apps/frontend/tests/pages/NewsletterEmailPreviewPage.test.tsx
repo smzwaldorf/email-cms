@@ -76,6 +76,22 @@ describe('reviewed email publication', () => {
     expect(screen.getByText('SMZ Auth 中符合資格的家長： 2')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '確認並發布' })).toBeEnabled()
   })
+  it('shows a private thumbnail but requires approval and a fresh preview before publication', async () => {
+    const html = '<img src="/api/media/id/content?token=preview">'
+    api.preview.mockResolvedValueOnce({ renderedBody: html, warnings: [], restrictedImages: ['workshop.png'] })
+    renderPage()
+    const generate = await screen.findByRole('button', { name: '產生預覽' })
+    fireEvent.click(generate)
+    expect(await screen.findByRole('alert')).toHaveTextContent('workshop.png')
+    expect(screen.getByTitle('電子報郵件預覽')).toHaveAttribute('srcdoc', html)
+    expect(screen.getByRole('link', { name: '媒體管理' })).toHaveAttribute('href', '/admin/media')
+    const publish = screen.getByRole('button', { name: '確認並發布' })
+    expect(publish).toBeDisabled()
+    fireEvent.click(generate)
+    await waitFor(() => expect(publish).toBeEnabled())
+    expect(screen.queryByText(/workshop.png/)).not.toBeInTheDocument()
+    expect(api.publish).not.toHaveBeenCalled()
+  })
   it('invalidates review when audience changes and blocks zero-recipient sends', async () => {
     renderPage()
     fireEvent.change(await screen.findByLabelText('寄送對象'), { target: { value: 'classes' } })

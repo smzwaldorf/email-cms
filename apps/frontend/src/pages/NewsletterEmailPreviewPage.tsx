@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { AdminLayout } from '@/components/admin/AdminLayout'
 import { NewsletterWorkflowSteps } from '@/components/admin/NewsletterWorkflowSteps'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
@@ -20,6 +20,7 @@ interface PreviewResult {
   eligibleCount: number | null
   renderedSubject: string
   renderedBody: string
+  restrictedImages: string[]
   warnings: PersonalizationWarning[]
   guardianEmail: string | null
   templateLabel: string
@@ -168,6 +169,7 @@ export function NewsletterEmailPreviewPage() {
         eligibleCount: summary.eligibleRecipientCount ?? summary.eligibleCount,
         renderedSubject: result.renderedSubject,
         renderedBody: result.renderedBody,
+        restrictedImages: result.restrictedImages ?? [],
         warnings: result.warnings,
         guardianEmail: result.guardianEmail,
         templateLabel: selectedTemplate?.name ?? (activeTemplate ? `${activeTemplate.name} (active)` : '使用中的範本'),
@@ -181,7 +183,7 @@ export function NewsletterEmailPreviewPage() {
   }
 
   const handlePublish = async () => {
-    if (!selectedNewsletterId || !preview || preview.eligibleCount === null || preview.eligibleCount === 0 || hasIncompleteClassMapping) return
+    if (!selectedNewsletterId || !preview || publishDisabledReason || isBusy) return
     const confirmed = window.confirm(
       `確定要發布「${selectedNewsletter?.title ?? selectedNewsletterId}」並寄信給 ${preview.eligibleCount} 位家長嗎？`,
     )
@@ -216,17 +218,15 @@ export function NewsletterEmailPreviewPage() {
   }, [preview])
   const hasBlockingFindings = findings.some((finding) => finding.severity === 'error')
 
-  const publishDisabledReason = hasBlockingFindings
-    ? '請先修正準備階段的錯誤，再發布。'
-    : hasIncompleteClassMapping
-      ? '請先修正 Auth 班級對應，再發布。'
-      : !canPublishSelectedNewsletter
-        ? '只有草稿電子報可以發布。'
-        : !preview
-          ? '請先產生預覽。'
-          : preview.eligibleCount === null || preview.eligibleCount === 0
-            ? '此寄送對象沒有符合資格的收件人。'
-            : undefined
+  const publishDisabledReason = useMemo(() => {
+    if (!canPublishSelectedNewsletter) return '只有草稿電子報可以發布。'
+    if (!preview) return '請先產生預覽。'
+    if (preview.restrictedImages.length) return '請先核准圖片的公開郵件存取，再重新產生預覽。'
+    if (hasBlockingFindings) return '請先修正準備階段的錯誤，再發布。'
+    if (hasIncompleteClassMapping) return '請先修正 Auth 班級對應，再發布。'
+    if (!preview.eligibleCount) return '此寄送對象沒有符合資格的收件人。'
+    return undefined
+  }, [canPublishSelectedNewsletter, preview, hasBlockingFindings, hasIncompleteClassMapping])
 
   const isBusy = isPreviewing || isPublishing
 
@@ -355,6 +355,12 @@ export function NewsletterEmailPreviewPage() {
                           }`}
                         >
                           SMZ Auth 中符合資格的家長： {preview.eligibleCount ?? 0}{preview.eligibleCount === 0 ? ' — 已阻擋寄送；請檢查對象資格。' : ''}
+                        </p>
+                      )}
+                      {preview && preview.restrictedImages.length > 0 && (
+                        <p role="alert" className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                          僅供預覽的圖片：{preview.restrictedImages.join('、')}。預覽連結有效期為 5 分鐘。
+                          請至<Link to="/admin/media" className="underline">媒體管理</Link>檢查郵件存取權限。
                         </p>
                       )}
                       {hasIncompleteClassMapping && (

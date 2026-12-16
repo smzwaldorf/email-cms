@@ -10,6 +10,7 @@ import type {
   PersonalizedEmailResolvedBlock,
 } from '#/types/personalization'
 import { renderEmailTemplatePreview } from '#/services/emailTemplateTokens'
+import { restoreArticleImageSources } from '#/services/articleEmailPresentation'
 import {
   renderTemplateForRecipient,
   type RecipientArticle,
@@ -110,7 +111,7 @@ function renderBlocksHtml(blocks: PersonalizedEmailResolvedBlock[]): string {
   return blocks
     .map((block) => {
       const titleHtml = block.title ? `<h2>${escapeHtml(block.title)}</h2>` : ''
-      return `<section>${titleHtml}${block.content}</section>`
+      return `<section>${titleHtml}${restoreArticleImageSources(block.content)}</section>`
     })
     .join('\n')
 }

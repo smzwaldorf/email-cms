@@ -19,6 +19,22 @@ describe('extractFirstArticleImageUrl', () => {
     expect(extractFirstArticleImageUrl(html)).toBe('storage://media/user-1/photo.webp')
   })
 
+  it('keeps the first TipTap upload ahead of later external images', () => {
+    const html = '<p>Intro</p><img src="" data-storage-src="storage://media/staging/workshop.png">' +
+      '<img src="https://cdn.example.com/later.jpg">'
+    expect(extractFirstArticleImageUrl(html)).toBe('storage://media/staging/workshop.png')
+  })
+
+  it('prefers the canonical media key over an expiring editor URL on the same image', () => {
+    const html = '<img data-storage-src="storage://media/photo.png" src="/api/media/id/content?token=temporary">'
+    expect(extractFirstArticleImageUrl(html)).toBe('storage://media/photo.png')
+  })
+
+  it('skips empty images and keeps earlier ordinary images ahead of uploads', () => {
+    const html = '<img src=""><IMG SRC="https://cdn.example.com/first.jpg"><img data-storage-src="storage://media/photo.png">'
+    expect(extractFirstArticleImageUrl(html)).toBe('https://cdn.example.com/first.jpg')
+  })
+
   it('extracts markdown image syntax from legacy content', () => {
     const markdown = '# Title\n\n![alt text](https://cdn.example.com/md.png "caption")\n\nBody'
     expect(extractFirstArticleImageUrl(markdown)).toBe('https://cdn.example.com/md.png')

@@ -6,6 +6,8 @@ vi.mock('#/lib/db',()=>({query:h.query}))
 import {withIdentityDirectory} from '#/services/identityDirectory'
 import {backendEmailPlatformService} from '#/services/emailPlatform/backendEmailPlatformService'
 import {newsletterDeliveryService} from '#/services/newsletterDeliveryService'
+import {replaceEmailStorageTokens} from '#/utils/contentParser'
+import {verifyMediaToken} from '#/services/r2MediaService'
 const graph={people:[{id:'s',displayName:'Student',kind:'student' as const}],families:[{id:'f',code:'F',displayName:'Family'},{id:'friend',code:'FRIEND',displayName:'Friend'}],classes:[{id:'c',code:'C',displayName:'Class'}],familyMemberships:[{familyId:'f',personId:'s',relationship:'child' as const}],classMemberships:[{personId:'s',classId:'c',relationship:'student' as const}]}
 const context={directory:async()=>graph,contacts:async()=>[{personId:'p',displayName:'Parent',email:'parent@example.test',families:[{familyId:'f',familyCode:'F',classIds:['c'],classCodes:['C']}]}],sessionId:'hash'}
 beforeEach(()=>{h.store=createCmsMemoryStore();h.query.mockResolvedValue({rows:[{legacy_id:'old-class',auth_id:'c'}]})})
@@ -84,6 +86,62 @@ describe('revocation during preparation',()=>{
 })
 
 describe('preview after table retirement',()=>{
+ it('previews a restricted TipTap thumbnail only for its family and keeps delivery approval separate', async () => {
+   vi.stubEnv('MEDIA_STORAGE_ENVIRONMENT', 'staging')
+   vi.stubEnv('MEDIA_R2_BUCKET', 'smz-cms-media-dev-staging')
+   vi.stubEnv('MEDIA_API_ORIGIN', 'https://cms.example.test')
+   vi.stubEnv('MEDIA_SIGNING_SECRET', 's'.repeat(64))
+   try {
+     const media = {
+       id: 'asset', storage_path: 'staging/workshop.png', filename: 'workshop.png',
+       file_type: 'image', mime_type: 'image/png', storage_environment: 'staging',
+       storage_bucket: 'smz-cms-media-dev-staging',
+     }
+     h.query.mockImplementation(async (sql: string) => ({
+       rows: sql.includes('media_files') ? [media] : [{ legacy_id: 'C6', auth_id: 'c' }],
+     }))
+     const src = `storage://media/${media.storage_path}`
+     h.store!.rows('articles')[0].content = `<img data-storage-src="${src}" src=""><p>Workshop</p>`
+     h.store!.rows('email_template_revisions')[0].blocks = [{
+       type: 'class-article-feature', order: 1, visible: true, config: {}, bodyHtml: '<img src="{{article.image_url}}">',
+     }]
+     const preview = (familyId: string) => newsletterDeliveryService.previewPersonalizationForFamily({
+       newsletterId: 'n1', familyId, directory: graph,
+     })
+     const restricted = await preview('f')
+     expect(restricted.restrictedImages).toEqual(['workshop.png'])
+     expect(restricted.renderedBody).not.toContain('article-placeholder')
+     const token = restricted.renderedBody.match(/\/api\/media\/asset\/content\?token=([^"]+)/)?.[1]
+     expect(await verifyMediaToken(media.id, token!)).toEqual(media)
+     vi.useFakeTimers()
+     vi.advanceTimersByTime(301_000)
+     await expect(verifyMediaToken(media.id, token!)).rejects.toMatchObject({ status: 403 })
+     vi.useRealTimers()
+     const excluded = await preview('friend')
+     expect(excluded.renderedBody).not.toContain('token=')
+     expect(excluded.restrictedImages).toEqual([])
+     await expect(replaceEmailStorageTokens(restricted.renderedBody)).rejects.toThrow('expiring')
+     await expect(replaceEmailStorageTokens(`<img src="${src}">`)).rejects.toThrow('approval')
+
+     const revision = h.store!.rows('email_template_revisions')[0]
+     const blocks = revision.blocks
+     revision.blocks = []
+     const fullArticle = await preview('f')
+     expect(fullArticle.renderedBody).toContain('<img src="https://cms.example.test/api/media/asset/content?token=')
+     expect(fullArticle.renderedBody).not.toContain('data-storage-src')
+     expect(fullArticle.restrictedImages).toEqual(['workshop.png'])
+     revision.blocks = blocks
+
+     Object.assign(media, { email_serving_enabled: true, email_approved_by: 'admin', email_approved_at: '2026-12-01' })
+     const approved = await preview('f')
+     expect(approved.restrictedImages).toEqual([])
+     expect(approved.renderedBody).toContain('https://staging-media.smzwaldorf.com/media/asset.png')
+     expect(approved.renderedBody).not.toContain('token=')
+   } finally {
+     vi.useRealTimers()
+     vi.unstubAllEnvs()
+   }
+ })
  it('never makes a restricted article public through a shared placement', async () => {
    h.store!.tables.email_templates = []
    Object.assign(h.store!.rows('newsletter_articles')[0], { targeting_mode: 'shared', target_class_ids: [] })

@@ -65,6 +65,8 @@ Editors can request short-lived signed URLs through `GET /api/media/sign`. Reade
 
 ## Permanent email access
 
+The admin family preview uses the first inline article image, including TipTap uploads stored in `data-storage-src`. Restricted images appear through five-minute signed URLs. The preview lists their filenames and disables publication until an administrator approves public email access or removes those images and generates a new preview. Approval applies to the file across all newsletters. Delivery checks every recipient's rendered content independently and rejects temporary URLs.
+
 Dedicated read-only media Workers serve the media hostnames as Cloudflare Worker Custom Domains. They have only an R2 binding and Hyperdrive database binding; they do not contain CMS upload/session routes or scheduled delivery. Production uses `https://media.smzwaldorf.com`; development/staging uses `https://staging-media.smzwaldorf.com`. Only GET/HEAD `/media/<media-id>.<extension>` is served on those hosts; CMS APIs and uploads are unavailable there. R2 remains private.
 
 An administrator uses the media library to explicitly approve or revoke public email access, after acknowledging that **anyone with the URL can retrieve the asset without a CMS login**. This includes audio if explicitly approved. Every upload, including draft images and audio, starts restricted. Approval is per asset, independent of article visibility: a restricted article containing an approved image does not make that image private. Removing an article reference does not expire an approved email URL. Revocation intentionally stops images in previously sent emails; recipients/providers may retain copies already retrieved. Approved assets must be revoked before deletion.

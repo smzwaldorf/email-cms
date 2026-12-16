@@ -10,6 +10,15 @@ import type {
 } from '@/types/emailDelivery'
 import type { PersonalizationInputTemplate, PersonalizationWarning } from '@/types/personalization'
 
+interface FamilyEmailPreview {
+  renderedSubject: string
+  renderedBody: string
+  restrictedImages: string[]
+  warnings: PersonalizationWarning[]
+  template: PersonalizationInputTemplate | undefined
+  guardianEmail: string | null
+}
+
 class NewsletterDeliveryService {
   previewAudience(selection?: DeliveryAudienceSelection): Promise<DeliveryAudienceSummary> {
     return adminRpc('newsletterDelivery', 'previewAudience', [selection])
@@ -34,20 +43,8 @@ class NewsletterDeliveryService {
     newsletterId: string
     familyId: string
     templateId?: string
-  }): Promise<{
-    renderedSubject: string
-    renderedBody: string
-    warnings: PersonalizationWarning[]
-    template: PersonalizationInputTemplate | undefined
-    guardianEmail: string | null
-  }> {
-    return adminApi.previewNewsletterEmail(args) as Promise<{
-      renderedSubject: string
-      renderedBody: string
-      warnings: PersonalizationWarning[]
-      template: PersonalizationInputTemplate | undefined
-      guardianEmail: string | null
-    }>
+  }): Promise<FamilyEmailPreview> {
+    return adminApi.previewNewsletterEmail(args) as Promise<FamilyEmailPreview>
   }
 
   async createPublishBatch(request: PublishDeliveryRequest): Promise<NewsletterDeliveryBatch> {
