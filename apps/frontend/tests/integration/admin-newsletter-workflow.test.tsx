@@ -277,6 +277,75 @@ describe('Admin newsletter workflow page', () => {
     })
   })
 
+  it('inserts a dragged article across multiple rows in one save and preserves class drafts', async () => {
+    vi.mocked(adminService.fetchArticlesByNewsletterId).mockResolvedValueOnce([
+      ...mockArticles,
+      { ...mockArticles[0], id: 'article-4', title: 'Article Four', order: 3 },
+    ] as FetchArticlesByNewsletterIdResult)
+    renderPage()
+    await screen.findByText('Article One')
+    fireEvent.click(screen.getAllByLabelText('目標班級')[0])
+    fireEvent.click(screen.getByLabelText('A1'))
+    fireEvent.click(screen.getByRole('button', { name: '精簡排序' }))
+    expect(screen.queryByLabelText('A1')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '完整檢視' }))
+
+    // Supply the row geometry and primary pointer that jsdom lacks.
+    const handles = screen.getAllByRole('button', { name: /拖曳排序/ })
+    vi.spyOn(handles[0].closest('tbody')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 400, 300))
+    handles.forEach((handle, index) => {
+      const row = handle.closest('tr')!
+      vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, [100, 300, 350][index], 400, index === 0 ? 200 : 50))
+    })
+    const pointer = (type: string, clientY: number) => Object.assign(
+      new MouseEvent(type, { bubbles: true, clientX: 25, clientY, button: 0 }),
+      { isPrimary: true }
+    )
+    fireEvent(handles[0], pointer('pointerdown', 125))
+    fireEvent(document, pointer('pointermove', 135))
+    fireEvent(document, pointer('pointermove', 225))
+    expect(adminService.reorderArticlesInNewsletterById).not.toHaveBeenCalled()
+    fireEvent(document, pointer('pointerup', 225))
+
+    expect(await screen.findByText('文章順序已更新')).toBeInTheDocument()
+    expect(adminService.reorderArticlesInNewsletterById).toHaveBeenCalledTimes(1)
+    expect(adminService.reorderArticlesInNewsletterById).toHaveBeenCalledWith(
+      'newsletter-1', ['article-2', 'article-4', 'article-1']
+    )
+    expect(screen.getByLabelText('A1')).toBeChecked()
+    expect(screen.getByLabelText('A1').closest('tr')).toHaveTextContent('Article One')
+  })
+
+  it('cancels a keyboard drag without saving', async () => {
+    renderPage()
+    const handle = await screen.findByRole('button', { name: /拖曳排序：Article One/ })
+    fireEvent.keyDown(handle, { code: 'Space' })
+    expect(handle).toHaveAttribute('aria-pressed', 'true')
+    // The keyboard sensor registers its document listener on the next tick.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    fireEvent.keyDown(document, { code: 'Escape' })
+    await waitFor(() => expect(handle).not.toHaveAttribute('aria-pressed', 'true'))
+    expect(adminService.reorderArticlesInNewsletterById).not.toHaveBeenCalled()
+  })
+
+  it('blocks overlapping changes and restores the original order on failure', async () => {
+    let rejectSave!: (reason: Error) => void
+    vi.mocked(adminService.reorderArticlesInNewsletterById).mockReturnValueOnce(
+      new Promise((_, reject) => { rejectSave = reject })
+    )
+    renderPage()
+    await screen.findByText('Article One')
+    fireEvent.click(screen.getAllByRole('button', { name: '下移' })[0])
+    const firstHandle = () => screen.getAllByRole('button', { name: /拖曳排序/ })[0]
+    expect(firstHandle()).toHaveAccessibleName(/Article Two/)
+    expect(firstHandle()).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getAllByRole('button', { name: '移除' })[0]).toBeDisabled()
+    rejectSave(new Error('offline'))
+    expect(await screen.findByText(/儲存失敗，已還原文章順序/)).toBeInTheDocument()
+    expect(firstHandle()).toHaveAccessibleName(/Article One/)
+    expect(firstHandle()).toHaveAttribute('aria-disabled', 'false')
+  })
+
   it('adds an existing article from newsletter context', async () => {
     renderPage()
 
