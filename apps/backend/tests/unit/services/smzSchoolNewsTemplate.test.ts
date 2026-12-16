@@ -8,6 +8,7 @@ import {
 } from '@/services/fileEmailTemplateLoader'
 import { renderPrecompiledEmailTemplate } from '@/generated/emailTemplateSpecs'
 import { createDefaultFileEmailTemplateRenderContext } from '@/services/fileEmailTemplatePreviewContext'
+import { emailContentPreparationService } from '@/services/emailContentPreparationService'
 import { composePersonalizedEmails } from '@/services/personalizedEmailComposer'
 import type { ComposePersonalizedEmailInput } from '@/types/personalization'
 import type { FileEmailTemplatePreviewResult } from '@/types/fileEmailTemplate'
@@ -253,6 +254,79 @@ describe('smz-school-news file template bundle', () => {
     const header = blockById.get('header')
     expect(header?.bodyHtml).toContain('善美真華德福教育')
     expect(header?.bodyHtml).toContain('SMZ School News')
+  })
+
+  it('styles each H1 and delivers the full rich text without requiring tagged articles', async () => {
+    const preview = loadPreview()
+    const input = buildComposeInput(preview)
+    input.newsletter.sharedBlocks = []
+    const longBody = '完整的段落不會被截斷。'.repeat(15)
+    input.newsletter.announcementsHtml = [
+      '<h1>行政處 &amp; 家長會</h1>',
+      '<p><strong>請留意</strong> <a href="https://school.example/info">活動資訊</a></p>',
+      '<p>' + longBody + '</p>',
+      '<h1>講座</h1><ul><li>上午九時</li></ul>',
+    ].join('')
+    const composed = composePersonalizedEmails(input)
+    const prepared = await emailContentPreparationService.prepare(input)
+    expect(prepared.summary.readyRecipients).toBe(2)
+    for (const [index, recipient] of prepared.recipients.entries()) {
+      const html = recipient.payload.renderedBody ?? ''
+      expect(html).toBe(composed.payloads[index].renderedBody)
+      expect(countOccurrences(html, 'weekly-banner.jpg')).toBe(1)
+      expect(countOccurrences(html, 'background-color:#df97a7')).toBe(2)
+      expect(html).toMatch(/行政處 &amp; 家長會<\/h1>\s*<p[^>]*><strong>請留意/)
+      expect(html).toMatch(/講座<\/h1>\s*<ul/)
+      expect(html).toContain('text-decoration:underline;color:#4a4039;">行政處 &amp; 家長會</h1>')
+      expect(html).toContain('<strong>請留意</strong>')
+      expect(html).toContain('href="https://school.example/info"')
+      expect(html).toContain(longBody)
+      expect(html).toContain('<li>上午九時</li>')
+      expect(html).not.toContain('本週五下午舉行親師座談會')
+      expect(html).not.toContain('read more...')
+    }
+  })
+
+  it('omits the entire section for blank editor markup and preserves the original weekly list', () => {
+    const input = buildComposeInput(loadPreview())
+    input.newsletter.announcementsHtml = '<h1>&nbsp;</h1><p><br></p><p> &#8203; </p>'
+    const withWeekly = composePersonalizedEmails(input).payloads[0].renderedBody ?? ''
+    expect(countOccurrences(withWeekly, 'weekly-banner.jpg')).toBe(1)
+    expect(withWeekly).toContain('行政處公告')
+    input.newsletter.sharedBlocks = []
+    const empty = composePersonalizedEmails(input)
+    expect(empty.payloads[0].renderedBody).not.toContain('weekly-banner.jpg')
+    expect(empty.warnings).toEqual([])
+  })
+
+  it('keeps both sources independent and strips unsafe markup without expanding editor text as tokens', () => {
+    const input = buildComposeInput(loadPreview())
+    input.newsletter.announcementsHtml = '<h1>新公告</h1><p onclick="evil()">{{guardian.email}}<a href="javascript:evil()">連結</a><script>evil()</script></p>'
+    const html = composePersonalizedEmails(input).payloads[0].renderedBody ?? ''
+    expect(countOccurrences(html, 'weekly-banner.jpg')).toBe(2)
+    expect(html).toContain('行政處公告')
+    expect(html).toContain('新公告')
+    expect(html).toContain('{{guardian.email}}連結')
+    expect(html).not.toContain('evil')
+  })
+
+  it('supports previously synced templates, preserves custom content and respects a hidden slot', () => {
+    const preview = loadPreview()
+    const input = buildComposeInput(preview)
+    input.newsletter.announcementsHtml = '<p>只有內文</p>'
+    const slot = preview.blocks.find(b => b.config.htmlSlot === 'newsletterAnnouncements')!
+    slot.visible = false
+    expect(composePersonalizedEmails(input).payloads[0].renderedBody).not.toContain('只有內文')
+    slot.config = { htmlSlot: 'communityAnnouncement' }
+    slot.bodyHtml = '<p>自訂文字</p>'
+    slot.visible = true
+    const html = composePersonalizedEmails(input).payloads[0].renderedBody ?? ''
+    expect(html).toContain('自訂文字')
+    expect(countOccurrences(html, '只有內文')).toBe(1)
+    slot.bodyHtml = '<p>This is sample injected HTML for file-template preview and sync.</p>'
+    const legacy = composePersonalizedEmails(input).payloads[0].renderedBody ?? ''
+    expect(legacy).not.toContain('sample injected HTML')
+    expect(legacy).toContain('只有內文')
   })
 
   it('mail-merges per class: each parent only sees their classes and all tokens resolve', () => {

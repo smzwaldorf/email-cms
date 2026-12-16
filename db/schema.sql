@@ -800,6 +800,7 @@ CREATE TABLE public.newsletters (
     week_number character varying(10),
     title text,
     description text,
+    announcements_html text,
     release_date date NOT NULL,
     status character varying(20) DEFAULT 'draft'::character varying,
     published_at timestamp with time zone,

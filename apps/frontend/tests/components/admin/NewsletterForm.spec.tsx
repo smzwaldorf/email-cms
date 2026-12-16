@@ -62,6 +62,24 @@ describe('NewsletterForm', () => {
     expect(screen.getByText('建立電子報')).toBeInTheDocument()
   })
 
+  it('loads announcements for the current draft and saves H1 changes with its metadata', async () => {
+    const newsletter = {
+      id: 'draft-1', status: 'draft' as const, isTemplate: false, articleCount: 0, isPublished: false,
+      releaseDate: '2026-12-16', createdAt: '', updatedAt: '', publishedAt: null,
+      announcementsHtml: '<p>行政處公告</p><p>活動詳情</p>',
+    }
+    vi.mocked(adminService.updateNewsletter).mockResolvedValueOnce(newsletter)
+    render(<BrowserRouter><NewsletterForm mode="edit" newsletter={newsletter} onSuccess={vi.fn()} /></BrowserRouter>)
+    const editor = screen.getByRole('textbox', { name: '本週重要事情佈達' })
+    expect(editor).toHaveTextContent('活動詳情')
+    fireEvent.click(screen.getByRole('button', { name: 'H1 公告' }))
+    expect(editor.querySelector('h1')).toHaveTextContent('行政處公告')
+    fireEvent.click(screen.getByText('儲存電子報'))
+    await waitFor(() => expect(adminService.updateNewsletter).toHaveBeenCalledWith('draft-1', expect.objectContaining({
+      announcementsHtml: '<h1>行政處公告</h1><p>活動詳情</p>',
+    })))
+  })
+
   it('validates week number format', async () => {
     render(
       <BrowserRouter>

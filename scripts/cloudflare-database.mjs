@@ -17,6 +17,7 @@ export const additiveMigrationFiles = [
   '20261007_r2_article_media.sql',
   '20261007_email_media_serving.sql',
   '20261012_narration_r2.sql',
+  '20261216_newsletter_announcements.sql',
 ]
 
 export function migrationFilesFor(env) {

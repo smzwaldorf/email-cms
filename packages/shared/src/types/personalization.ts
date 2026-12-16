@@ -52,6 +52,7 @@ export interface PersonalizationInputNewsletter {
   newsletterId: string
   newsletterRevisionId: string
   title?: string | null
+  announcementsHtml?: string | null
   /** Public web URL of this newsletter issue (`{{newsletter.url}}`). */
   url?: string | null
   sharedBlocks: PersonalizationInputBlock[]

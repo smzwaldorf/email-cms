@@ -816,7 +816,8 @@ function createTokenPlaceholderContext(
     sharedArticles: context.sharedArticles,
     classes: context.classes,
     weeklyItems: context.weeklyItems,
-    injectedHtml: context.injectedHtml,
+    // Keep the sample notices out of synced revisions. The composer supplies each issue's HTML.
+    injectedHtml: { ...context.injectedHtml, newsletterAnnouncements: '{{newsletterAnnouncements}}' },
   }
 }
 

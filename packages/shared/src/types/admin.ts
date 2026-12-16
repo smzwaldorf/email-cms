@@ -188,6 +188,7 @@ export interface AdminNewsletter {
   weekNumber?: string | null // Optional: ISO 格式週次（例如：2025-W48）
   title?: string | null // Newsletter headline
   description?: string | null // Newsletter summary/description
+  announcementsHtml?: string | null
   releaseDate: string // ISO 日期字符串
   status: NewsletterStatus
   isTemplate: boolean

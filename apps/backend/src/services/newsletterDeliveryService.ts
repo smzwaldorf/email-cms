@@ -549,6 +549,7 @@ class NewsletterDeliveryService {
       newsletterRevisionId: canonicalNewsletterRevision(newsletter.updated_at),
       title: newsletter.title ?? null,
       url: buildPublicNewsletterUrl(newsletter),
+      announcementsHtml: newsletter.announcements_html,
       sharedBlocks,
       classBlocks,
     }

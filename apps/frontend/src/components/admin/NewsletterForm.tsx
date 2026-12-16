@@ -3,6 +3,7 @@ import { addWeeks, format, getISOWeek, getISOWeekYear, nextSunday, parseISO } fr
 import { useNavigate } from 'react-router-dom'
 import { adminService, AdminServiceError } from '@/services/adminService'
 import type { AdminNewsletter } from '@/types/admin'
+import { NewsletterAnnouncementsEditor } from './NewsletterAnnouncementsEditor'
 import { getAdminNewsletterPath } from '@/utils/adminNewsletterRoutes'
 
 interface NewsletterFormProps {
@@ -25,6 +26,7 @@ export function NewsletterForm({
   const navigate = useNavigate()
   const [weekNumber, setWeekNumber] = useState('')
   const [title, setTitle] = useState('')
+  const [announcementsHtml, setAnnouncementsHtml] = useState(newsletter?.announcementsHtml ?? '')
   const [description, setDescription] = useState('')
   const [releaseDate, setReleaseDate] = useState('')
   const [templateId, setTemplateId] = useState(initialTemplateId || '')
@@ -40,6 +42,7 @@ export function NewsletterForm({
 
     setWeekNumber(newsletter.weekNumber || '')
     setTitle(newsletter.title || '')
+    setAnnouncementsHtml(newsletter.announcementsHtml ?? '')
     setDescription(newsletter.description || '')
     // The API may serialize a SQL date as an ISO timestamp; date inputs need YYYY-MM-DD.
     setReleaseDate(newsletter.releaseDate ? format(parseISO(newsletter.releaseDate), 'yyyy-MM-dd') : '')
@@ -82,6 +85,7 @@ export function NewsletterForm({
       const metadata = {
         title,
         description,
+        ...(announcementsHtml && { announcementsHtml }),
       }
 
       let savedNewsletter: AdminNewsletter
@@ -90,6 +94,7 @@ export function NewsletterForm({
           weekNumber?: string | null
           title?: string | null
           description?: string | null
+          announcementsHtml?: string | null
           releaseDate?: string
         } = {
           weekNumber: weekNumber || null,
@@ -98,6 +103,9 @@ export function NewsletterForm({
         }
         if (!newsletter.isTemplate) {
           newsletterUpdates.releaseDate = releaseDate
+          if (announcementsHtml !== (newsletter.announcementsHtml ?? '')) {
+            newsletterUpdates.announcementsHtml = announcementsHtml || null
+          }
         }
 
         savedNewsletter = await adminService.updateNewsletter(newsletter.id, {
@@ -115,8 +123,7 @@ export function NewsletterForm({
       } else if (templateId) {
         savedNewsletter = await adminService.createNewsletterFromTemplate(templateId, {
           weekNumber: weekNumber || null,
-          title,
-          description,
+          ...metadata,
           releaseDate,
         })
       } else {
@@ -308,6 +315,10 @@ export function NewsletterForm({
               className="w-full px-4 py-3 border border-waldorf-cream-300 rounded-xl bg-waldorf-cream-50 focus:outline-none focus:ring-2 focus:ring-waldorf-sage-300 focus:border-waldorf-sage-400 text-waldorf-clay-700 transition-all duration-200"
             />
           </div>
+        )}
+
+        {mode !== 'create-template' && !isTemplateEditMode && (!newsletter || newsletter.status === 'draft') && (
+          <NewsletterAnnouncementsEditor value={announcementsHtml} onChange={setAnnouncementsHtml} />
         )}
 
         <div className="flex justify-end gap-3 pt-6 border-t border-waldorf-cream-200/50 animate-fade-in-up" style={{ animationDelay: '0.3s' }}>

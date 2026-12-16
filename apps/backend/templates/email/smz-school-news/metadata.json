@@ -1,8 +1,8 @@
 {
   "sourceId": "smz-school-news",
   "name": "SMZ School News",
-  "description": "Watercolor-style weekly newsletter matching the SMZ School News design: featured school cards, per-class news cards, the weekly announcement list (本週重要事情佈達), an About us panel and the contact footer. Decorative artwork (logo, script titles, watercolor banner, rainbow rule, social icons) is sliced from the design and served from https://smz-email-assets.pages.dev (see scripts/email-assets-deploy.mjs).",
-  "version": "1.3.0",
+  "description": "Watercolor-style weekly newsletter matching the SMZ School News design: featured school cards, per-class news cards, weekly article summaries, per-issue announcements (本週重要事情佈達), an About us panel and the contact footer. Decorative artwork (logo, script titles, watercolor banner, rainbow rule, social icons) is sliced from the design and served from https://smz-email-assets.pages.dev (see scripts/email-assets-deploy.mjs).",
+  "version": "1.4.0",
   "subject": "subject.hbs",
   "partials": [
     {
@@ -116,13 +116,14 @@
       }
     },
     {
-      "id": "community-html",
+      "id": "newsletter-announcements",
       "mode": "custom-html",
       "type": "custom-html",
-      "label": "Community announcement",
-      "file": "blocks/custom-html.hbs",
+      "label": "本週重要事情佈達",
+      "file": "blocks/announcements.hbs",
       "order": 5,
-      "htmlSlot": "communityAnnouncement"
+      "htmlSlot": "newsletterAnnouncements",
+      "config": { "newsletterAnnouncements": "<!-- Per-newsletter announcements -->" }
     },
     {
       "id": "read-more-cta",

@@ -17,6 +17,7 @@ export interface NewsletterRow {
   title?: string | null;
   /** Newsletter summary/description */
   description?: string | null;
+  announcements_html?: string | null;
   /** Expected publication date */
   release_date: string; // DATE
   /** Newsletter status: draft, published, or archived */

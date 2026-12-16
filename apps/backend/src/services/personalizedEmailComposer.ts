@@ -10,6 +10,7 @@ import type {
   PersonalizedEmailResolvedBlock,
 } from '#/types/personalization'
 import { renderEmailTemplatePreview } from '#/services/emailTemplateTokens'
+import { renderNewsletterAnnouncements, withNewsletterAnnouncements } from './newsletterAnnouncements'
 import { restoreArticleImageSources } from '#/services/articleEmailPresentation'
 import {
   renderTemplateForRecipient,
@@ -276,6 +277,10 @@ export function composePersonalizedEmails(
   const snapshot = captureSnapshot(input.guardians, capturedAt)
   const classesById = new Map(input.classes.map((klass) => [klass.id, klass]))
   const sharedBlocks = sortedSharedBlocks(input.newsletter.sharedBlocks)
+  const announcements = renderNewsletterAnnouncements(input.newsletter.announcementsHtml)
+  const templateBlocks = input.template?.blocks?.length
+    ? withNewsletterAnnouncements(input.template.blocks, announcements)
+    : undefined
   const payloads: ComposePersonalizedEmailResult['payloads'] = []
 
   for (const guardian of snapshot.guardians) {
@@ -415,7 +420,6 @@ export function composePersonalizedEmails(
 
     const orderedNewsletterBlocks = [...resolvedSharedBlocks, ...resolvedClassBlocks].sort(compareBlockOrder)
 
-    const templateBlocks = input.template?.blocks
     if (templateBlocks && templateBlocks.length > 0) {
       const sharedArticles = resolvedSharedBlocks.map(blockToArticle)
       const classBlocksByClassId = new Map<string, PersonalizedEmailResolvedBlock[]>()
@@ -467,7 +471,7 @@ export function composePersonalizedEmails(
     } else {
       const newsletterSummaryHtml = renderArticleSummaryHtml(orderedNewsletterBlocks)
       const newsletterContentHtml = renderBlocksHtml(orderedNewsletterBlocks)
-      const composedNewsletterHtml = [newsletterSummaryHtml, newsletterContentHtml]
+      const composedNewsletterHtml = [newsletterSummaryHtml, newsletterContentHtml, announcements]
         .filter(Boolean)
         .join('\n')
       const baseBody = toCanonicalString(renderedBody)

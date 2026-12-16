@@ -1,0 +1,26 @@
+{{> weeklyDivider}}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#ffffff;">
+  {{#each items}}
+  <tr>
+    <td style="padding:5px 10% 17px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+        <tr>
+          {{#if title}}
+          <td width="18" valign="top" style="width:18px;padding-top:6px;">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+              <tr><td width="10" height="10" style="width:10px;height:10px;border-radius:50%;background-color:#df97a7;font-size:0;line-height:0;">&nbsp;</td></tr>
+            </table>
+          </td>
+          {{/if}}
+          <td valign="top" style="font-family:'Noto Sans TC','PingFang TC','Microsoft JhengHei',Arial,sans-serif;font-size:13px;line-height:1.7;color:#786751;overflow-wrap:anywhere;">
+            {{#if title}}
+            <h1 style="margin:0 0 5px;font-size:17px;line-height:1.35;font-weight:700;text-decoration:underline;color:#4a4039;">{{title}}</h1>
+            {{/if}}
+            {{{body}}}
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+  {{/each}}
+</table>

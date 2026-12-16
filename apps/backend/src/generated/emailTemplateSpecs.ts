@@ -59,6 +59,17 @@ const precompiledTemplateSpecs: Record<string, TemplateSpecification> = {
     + ((stack1 = lookupProperty(helpers,"if").call(alias1,(depth0 != null ? lookupProperty(depth0,"aboutUrl") : depth0),{"name":"if","hash":{},"fn":container.program(3, data, 0),"inverse":container.noop,"data":data,"loc":{"start":{"line":37,"column":14},"end":{"line":45,"column":21}}})) != null ? stack1 : "")
     + "            </td>\n          </tr>\n        </table>\n      </div>\n    </td>\n  </tr>\n</table>\n";
 },"usePartial":true,"useData":true},
+  "/templates/email/smz-school-news/blocks/announcements.hbs": {"compiler":[8,">= 4.3.0"],"main":function(container,depth0,helpers,partials,data) {
+    var stack1, lookupProperty = container.lookupProperty || function(parent, propertyName) {
+        if (Object.prototype.hasOwnProperty.call(parent, propertyName)) {
+          return parent[propertyName];
+        }
+        return undefined
+    };
+
+  return ((stack1 = container.lambda(((stack1 = (depth0 != null ? lookupProperty(depth0,"html") : depth0)) != null ? lookupProperty(stack1,"newsletterAnnouncements") : stack1), depth0)) != null ? stack1 : "")
+    + "\n";
+},"useData":true},
   "/templates/email/smz-school-news/blocks/class-article.hbs": {"compiler":[8,">= 4.3.0"],"main":function(container,depth0,helpers,partials,data) {
     var stack1, helper, alias1=container.lambda, alias2=container.escapeExpression, lookupProperty = container.lookupProperty || function(parent, propertyName) {
         if (Object.prototype.hasOwnProperty.call(parent, propertyName)) {
@@ -270,6 +281,47 @@ const precompiledTemplateSpecs: Record<string, TemplateSpecification> = {
     + alias2(((helper = (helper = lookupProperty(helpers,"readMoreLabel") || (depth0 != null ? lookupProperty(depth0,"readMoreLabel") : depth0)) != null ? helper : container.hooks.helperMissing),(typeof helper === "function" ? helper.call(depth0 != null ? depth0 : (container.nullContext || {}),{"name":"readMoreLabel","hash":{},"data":data,"loc":{"start":{"line":19,"column":266},"end":{"line":19,"column":283}}}) : helper)))
     + "</a></div>\n          </td>\n        </tr>\n      </table>\n    </td>\n  </tr>\n</table>\n";
 },"useData":true},
+  "/templates/email/smz-school-news/partials/announcements.hbs": {"0":function(container,depth0,helpers,partials,data) {
+    var stack1, helper, alias1=depth0 != null ? depth0 : (container.nullContext || {}), lookupProperty = container.lookupProperty || function(parent, propertyName) {
+        if (Object.prototype.hasOwnProperty.call(parent, propertyName)) {
+          return parent[propertyName];
+        }
+        return undefined
+    };
+
+  return "  <tr>\n    <td style=\"padding:5px 10% 17px;\">\n      <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\">\n        <tr>\n"
+    + ((stack1 = lookupProperty(helpers,"if").call(alias1,(depth0 != null ? lookupProperty(depth0,"title") : depth0),{"name":"if","hash":{},"fn":container.program(1, data, 0),"inverse":container.noop,"data":data,"loc":{"start":{"line":8,"column":10},"end":{"line":14,"column":17}}})) != null ? stack1 : "")
+    + "          <td valign=\"top\" style=\"font-family:'Noto Sans TC','PingFang TC','Microsoft JhengHei',Arial,sans-serif;font-size:13px;line-height:1.7;color:#786751;overflow-wrap:anywhere;\">\n"
+    + ((stack1 = lookupProperty(helpers,"if").call(alias1,(depth0 != null ? lookupProperty(depth0,"title") : depth0),{"name":"if","hash":{},"fn":container.program(2, data, 0),"inverse":container.noop,"data":data,"loc":{"start":{"line":16,"column":12},"end":{"line":18,"column":19}}})) != null ? stack1 : "")
+    + "            "
+    + ((stack1 = ((helper = (helper = lookupProperty(helpers,"body") || (depth0 != null ? lookupProperty(depth0,"body") : depth0)) != null ? helper : container.hooks.helperMissing),(typeof helper === "function" ? helper.call(alias1,{"name":"body","hash":{},"data":data,"loc":{"start":{"line":19,"column":12},"end":{"line":19,"column":22}}}) : helper))) != null ? stack1 : "")
+    + "\n          </td>\n        </tr>\n      </table>\n    </td>\n  </tr>\n";
+},"1":function(container,depth0,helpers,partials,data) {
+    return "          <td width=\"18\" valign=\"top\" style=\"width:18px;padding-top:6px;\">\n            <table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\">\n              <tr><td width=\"10\" height=\"10\" style=\"width:10px;height:10px;border-radius:50%;background-color:#df97a7;font-size:0;line-height:0;\">&nbsp;</td></tr>\n            </table>\n          </td>\n";
+},"2":function(container,depth0,helpers,partials,data) {
+    var helper, lookupProperty = container.lookupProperty || function(parent, propertyName) {
+        if (Object.prototype.hasOwnProperty.call(parent, propertyName)) {
+          return parent[propertyName];
+        }
+        return undefined
+    };
+
+  return "            <h1 style=\"margin:0 0 5px;font-size:17px;line-height:1.35;font-weight:700;text-decoration:underline;color:#4a4039;\">"
+    + container.escapeExpression(((helper = (helper = lookupProperty(helpers,"title") || (depth0 != null ? lookupProperty(depth0,"title") : depth0)) != null ? helper : container.hooks.helperMissing),(typeof helper === "function" ? helper.call(depth0 != null ? depth0 : (container.nullContext || {}),{"name":"title","hash":{},"data":data,"loc":{"start":{"line":17,"column":128},"end":{"line":17,"column":137}}}) : helper)))
+    + "</h1>\n";
+},"compiler":[8,">= 4.3.0"],"main":function(container,depth0,helpers,partials,data) {
+    var stack1, lookupProperty = container.lookupProperty || function(parent, propertyName) {
+        if (Object.prototype.hasOwnProperty.call(parent, propertyName)) {
+          return parent[propertyName];
+        }
+        return undefined
+    };
+
+  return ((stack1 = container.invokePartial(lookupProperty(partials,"weeklyDivider"),depth0,{"name":"weeklyDivider","data":data,"helpers":helpers,"partials":partials,"decorators":container.decorators})) != null ? stack1 : "")
+    + "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background-color:#ffffff;\">\n"
+    + ((stack1 = lookupProperty(helpers,"each").call(depth0 != null ? depth0 : (container.nullContext || {}),(depth0 != null ? lookupProperty(depth0,"items") : depth0),{"name":"each","hash":{},"fn":container.program(0, data, 0),"inverse":container.noop,"data":data,"loc":{"start":{"line":3,"column":2},"end":{"line":25,"column":11}}})) != null ? stack1 : "")
+    + "</table>\n";
+},"usePartial":true,"useData":true},
   "/templates/email/smz-school-news/partials/assets/about-title.hbs": {"compiler":[8,">= 4.3.0"],"main":function(container,depth0,helpers,partials,data) {
     return "https://smz-email-assets.pages.dev/smz-school-news/about-title.png";
 },"useData":true},

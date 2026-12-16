@@ -963,6 +963,7 @@ class AdminService {
       weekNumber: row.week_number,
       title: row.title,
       description: row.description,
+      announcementsHtml: row.announcements_html ?? null,
       releaseDate: row.release_date,
       status: row.status,
       isTemplate: row.is_template ?? false,
@@ -1263,20 +1264,7 @@ class AdminService {
         )
       }
 
-      return {
-        id: data.id,
-        weekNumber: data.week_number,
-        title: data.title,
-        description: data.description,
-        releaseDate: data.release_date,
-        status: data.status,
-        isTemplate: data.is_template ?? false,
-        articleCount: 0,
-        createdAt: data.created_at,
-        updatedAt: data.updated_at,
-        publishedAt: data.published_at,
-        isPublished: data.status === 'published',
-      }
+      return this.mapNewsletterRow(data)
     } catch (err) {
       if (err instanceof AdminServiceError) throw err
       throw new AdminServiceError(
@@ -1308,20 +1296,7 @@ class AdminService {
         )
       }
 
-      return {
-        id: data.id,
-        weekNumber: data.week_number,
-        title: data.title,
-        description: data.description,
-        releaseDate: data.release_date,
-        status: data.status,
-        isTemplate: data.is_template ?? false,
-        articleCount: data.newsletter_articles?.[0]?.count || 0,
-        createdAt: data.created_at,
-        updatedAt: data.updated_at,
-        publishedAt: data.published_at,
-        isPublished: data.status === 'published',
-      }
+      return this.mapNewsletterRow(data, data.newsletter_articles?.[0]?.count || 0)
     } catch (err) {
       if (err instanceof AdminServiceError) throw err
       throw new AdminServiceError(
@@ -1341,6 +1316,7 @@ class AdminService {
     metadata?: {
       title?: string | null
       description?: string | null
+      announcementsHtml?: string | null
     }
   ): Promise<AdminNewsletter> {
     try {
@@ -1352,6 +1328,7 @@ class AdminService {
           week_number: weekNumber || null,
           title: metadata?.title?.trim() || null,
           description: metadata?.description?.trim() || null,
+          announcements_html: metadata?.announcementsHtml?.trim() || null,
           release_date: releaseDate,
           status: 'draft',
           is_template: false,
@@ -1394,6 +1371,7 @@ class AdminService {
       weekNumber?: string | null
       title?: string | null
       description?: string | null
+      announcementsHtml?: string | null
       releaseDate?: string
     }
   ): Promise<AdminNewsletter> {
@@ -1409,11 +1387,12 @@ class AdminService {
       }
 
       const payload: Partial<
-        Pick<NewsletterRow, 'week_number' | 'title' | 'description' | 'release_date'>
+        Pick<NewsletterRow, 'week_number' | 'title' | 'description' | 'announcements_html' | 'release_date'>
       > = {}
       if (updates.weekNumber !== undefined) payload.week_number = updates.weekNumber || null
       if (updates.title !== undefined) payload.title = updates.title?.trim() || null
       if (updates.description !== undefined) payload.description = updates.description?.trim() || null
+      if (updates.announcementsHtml !== undefined) payload.announcements_html = updates.announcementsHtml?.trim() || null
       if (updates.releaseDate !== undefined) payload.release_date = updates.releaseDate
 
       const { data, error } = await supabase
@@ -1572,6 +1551,7 @@ class AdminService {
       weekNumber?: string | null
       title?: string | null
       description?: string | null
+      announcementsHtml?: string | null
       releaseDate: string
     }
   ): Promise<AdminNewsletter> {
@@ -1605,6 +1585,7 @@ class AdminService {
         {
           title: overrides.title ?? sourceNewsletter.title,
           description: overrides.description ?? sourceNewsletter.description,
+          announcementsHtml: overrides.announcementsHtml,
         }
       )
       const copiedCount = await this.copyCompositionToNewsletter(sourceNewsletterId, newNewsletter)
@@ -1678,20 +1659,7 @@ class AdminService {
           )
         }
 
-        return {
-          id: data.id,
-          weekNumber: data.week_number,
-          title: data.title,
-          description: data.description,
-          releaseDate: data.release_date,
-          status: data.status,
-          isTemplate: data.is_template ?? false,
-          articleCount: 0,
-          createdAt: data.created_at,
-          updatedAt: data.updated_at,
-          publishedAt: data.published_at,
-          isPublished: data.status === 'published',
-        }
+        return this.mapNewsletterRow(data)
       })
     } catch (err) {
       if (err instanceof AdminServiceError) throw err
@@ -1822,20 +1790,7 @@ class AdminService {
         )
       }
 
-      return {
-        id: data.id,
-        weekNumber: data.week_number,
-        title: data.title,
-        description: data.description,
-        releaseDate: data.release_date,
-        status: data.status,
-        isTemplate: data.is_template ?? false,
-        articleCount: 0,
-        createdAt: data.created_at,
-        updatedAt: data.updated_at,
-        publishedAt: data.published_at,
-        isPublished: data.status === 'published',
-      }
+      return this.mapNewsletterRow(data)
     } catch (err) {
       if (err instanceof AdminServiceError) throw err
       throw new AdminServiceError(

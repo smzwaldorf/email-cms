@@ -660,7 +660,7 @@ export function AdminArticleListPage() {
               <div>
                 <p className={sectionTitleClass}>電子報資訊</p>
                 <p className="mt-0.5 text-sm text-waldorf-clay-500">
-                  {isTemplate ? '模板名稱與摘要' : '週次、標題、摘要與預計發布日期'}
+                  {isTemplate ? '模板名稱與摘要' : '週次、標題、摘要、預計發布日期與本週重要事情佈達'}
                 </p>
               </div>
               <span className="inline-flex items-center gap-2 text-sm font-medium text-waldorf-peach-600">

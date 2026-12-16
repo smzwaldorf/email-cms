@@ -252,12 +252,16 @@ export function renderTemplateForRecipient(
     }
     return blocks.indexOf(left) - blocks.indexOf(right)
   })
+  const hasWeeklyItems = ordered.some(block =>
+    block.visible !== false && block.type === 'weekly-summary-list' &&
+    context.weeklyItems.some(item => !block.config.sourceTag || item.sourceTag === block.config.sourceTag),
+  )
   const fragments: string[] = []
   const missing: string[] = []
   let renderedCount = 0
   let skippedCount = 0
   for (const block of ordered) {
-    if (block.visible === false) {
+    if (block.visible === false || (block.config.fileTemplateBlockId === 'weekly-divider' && !hasWeeklyItems)) {
       skippedCount += 1
       continue
     }
