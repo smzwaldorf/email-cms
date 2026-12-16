@@ -1,5 +1,7 @@
 import { canonicalClassReferences } from '@/utils/classReferences'
 import { useEffect, useMemo, useState } from 'react'
+import { arrayMove } from '@dnd-kit/sortable'
+import { SortableArticleTable } from '@/components/admin/SortableArticleTable'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { adminService, AdminServiceError } from '@/services/adminService'
 import type {
@@ -57,6 +59,7 @@ export function AdminArticleListPage() {
   const [loadingRecipientsBatchId, setLoadingRecipientsBatchId] = useState<string | null>(null)
   const [batchRecipientsByBatchId, setBatchRecipientsByBatchId] = useState<Record<string, NewsletterDeliveryRecipientSummary[]>>({})
   const [isLoading, setIsLoading] = useState(true)
+  const [orderStatus, setOrderStatus] = useState<'saving' | 'saved' | 'failed' | null>(null)
   const [isMutating, setIsMutating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
@@ -79,9 +82,16 @@ export function AdminArticleListPage() {
     }
   }, [location.state])
 
+  useEffect(() => {
+    if (orderStatus !== 'saved') return
+    const timeout = window.setTimeout(() => setOrderStatus(null), 2500)
+    return () => window.clearTimeout(timeout)
+  }, [orderStatus])
+
   const loadData = async () => {
     try {
       setIsLoading(true)
+      setOrderStatus(null)
       setError(null)
 
       let newsletterData: AdminNewsletter
@@ -162,33 +172,19 @@ export function AdminArticleListPage() {
     navigate('/admin')
   }
 
-  const handleMoveArticle = async (
-    articleId: string,
-    direction: -1 | 1,
-    event?: React.MouseEvent<HTMLButtonElement>
-  ) => {
-    event?.preventDefault()
-    if (!newsletter) return
+  const handleMoveArticle = async (from: number, to: number) => {
+    if (!newsletter || isMutating || from === to || !articles[from] || !articles[to]) return
 
-    const currentIndex = articles.findIndex((article) => article.id === articleId)
-    const nextIndex = currentIndex + direction
-    if (currentIndex === -1 || nextIndex < 0 || nextIndex >= articles.length) return
-
-    const previousArticles = [...articles]
-    const reordered = [...articles]
-    ;[reordered[currentIndex], reordered[nextIndex]] = [reordered[nextIndex], reordered[currentIndex]]
-    const reorderedWithOrder = reordered.map((article, index) => ({ ...article, order: index + 1 }))
-
+    const reordered = arrayMove(articles, from, to).map((article, index) => ({ ...article, order: index + 1 }))
+    setIsMutating(true)
+    setOrderStatus('saving')
+    setArticles(reordered)
     try {
-      setIsMutating(true)
-      setError(null)
-      setArticles(reorderedWithOrder)
-      await adminService.reorderArticlesInNewsletterById(newsletter.id, reordered.map((article) => article.id))
-      setSuccessMessage('文章順序已更新')
-    } catch (err) {
-      const message = err instanceof AdminServiceError ? err.message : '更新順序失敗'
-      setError(message)
-      setArticles(previousArticles)
+      await adminService.reorderArticlesInNewsletterById(newsletter.id, reordered.map(article => article.id))
+      setOrderStatus('saved')
+    } catch {
+      setArticles(articles)
+      setOrderStatus('failed')
     } finally {
       setIsMutating(false)
     }
@@ -453,17 +449,6 @@ export function AdminArticleListPage() {
     }
   }
 
-  const getArticleStatusLabel = (status: string) => {
-    switch (status) {
-      case 'published':
-        return '已發布'
-      case 'draft':
-        return '草稿'
-      default:
-        return status
-    }
-  }
-
   const getBatchStateStyle = (state: string) => {
     switch (state) {
       case 'completed':
@@ -695,7 +680,7 @@ export function AdminArticleListPage() {
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-waldorf-cream-200 px-6 py-4">
               <div>
                 <h2 className={sectionTitleClass}>文章編排</h2>
-                <p className="mt-0.5 text-sm text-waldorf-clay-500">用上下按鈕調整排序；每篇文章可設定共享或指定班級投遞。</p>
+                <p className="mt-0.5 text-sm text-waldorf-clay-500">每篇文章可設定共享或指定班級投遞。</p>
               </div>
               <button
                 type="button"
@@ -752,161 +737,128 @@ export function AdminArticleListPage() {
                 <p className="mt-1 text-sm text-waldorf-clay-400">從上方選擇既有文章加入，或建立一篇新的草稿文章。</p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-waldorf-cream-200">
-                  <thead className="bg-waldorf-cream-50">
-                    <tr>
-                      <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-waldorf-clay-500">順序</th>
-                      <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-waldorf-clay-500">標題</th>
-                      <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-waldorf-clay-500">狀態</th>
-                      <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-waldorf-clay-500">班級投遞</th>
-                      <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-waldorf-clay-500">最後更新</th>
-                      <th className="px-6 py-3 text-right text-xs font-semibold uppercase tracking-wider text-waldorf-clay-500">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-waldorf-cream-100 bg-white">
-                    {articles.map((article, index) => (
-                      <tr key={article.id} className="align-top transition-colors hover:bg-waldorf-cream-50/40">
-                        <td className="px-6 py-4 text-sm text-waldorf-clay-600">
-                          <div className="flex items-center gap-2">
-                            <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-waldorf-cream-100 text-xs font-semibold text-waldorf-clay-600">
-                              {index + 1}
-                            </span>
-                            <div className="flex flex-col">
-                              <button
-                                type="button"
-                                onClick={(event) => handleMoveArticle(article.id, -1, event)}
-                                disabled={index === 0 || isMutating}
-                                aria-label="上移"
-                                className="rounded px-1 text-xs leading-none text-waldorf-peach-600 hover:bg-waldorf-peach-50 disabled:opacity-30 disabled:hover:bg-transparent"
-                              >
-                                ↑
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(event) => handleMoveArticle(article.id, 1, event)}
-                                disabled={index === articles.length - 1 || isMutating}
-                                aria-label="下移"
-                                className="rounded px-1 text-xs leading-none text-waldorf-peach-600 hover:bg-waldorf-peach-50 disabled:opacity-30 disabled:hover:bg-transparent"
-                              >
-                                ↓
-                              </button>
-                            </div>
+              <SortableArticleTable
+                articles={articles}
+                disabled={isMutating}
+                onDragStart={() => setOrderStatus(null)}
+                onMove={handleMoveArticle}
+              >
+                {(article) => {
+                  const draft = getDraftTargeting(article)
+                  return (
+                    <>
+                      <td className="col-span-3 py-1 text-waldorf-clay-600 lg:px-4 lg:py-3">
+                        <div className="flex flex-wrap items-center gap-2 max-lg:justify-between">
+                          <div className="flex items-center gap-3">
+                            <label className="flex items-center gap-1.5 text-xs">
+                              <input
+                                type="radio"
+                                name={`targeting-${article.id}`}
+                                checked={draft.mode === 'shared'}
+                                onChange={() => handleChangeTargetingMode(article.id, 'shared')}
+                                className="accent-waldorf-sage-600"
+                              />
+                              共享
+                            </label>
+                            <label className="flex items-center gap-1.5 text-xs">
+                              <input
+                                type="radio"
+                                name={`targeting-${article.id}`}
+                                checked={draft.mode === 'targeted'}
+                                onChange={() => handleChangeTargetingMode(article.id, 'targeted')}
+                                className="accent-waldorf-sage-600"
+                              />
+                              目標班級
+                            </label>
                           </div>
-                        </td>
-                        <td className="px-6 py-4 text-sm font-medium text-waldorf-clay-800">{article.title}</td>
-                        <td className="px-6 py-4 text-sm">
-                          <span
-                            className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                              article.status === 'published'
-                                ? 'bg-waldorf-sage-100 text-waldorf-sage-700'
-                                : 'bg-waldorf-peach-100 text-waldorf-peach-700'
-                            }`}
-                          >
-                            {getArticleStatusLabel(article.status)}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 text-sm text-waldorf-clay-600">
-                          {(() => {
-                            const draft = getDraftTargeting(article)
-                            return (
-                              <div className="space-y-2">
-                                <div className="flex items-center gap-3">
-                                  <label className="flex items-center gap-1.5 text-xs">
-                                    <input
-                                      type="radio"
-                                      name={`targeting-${article.id}`}
-                                      checked={draft.mode === 'shared'}
-                                      onChange={() => handleChangeTargetingMode(article.id, 'shared')}
-                                      className="accent-waldorf-sage-600"
-                                    />
-                                    共享
-                                  </label>
-                                  <label className="flex items-center gap-1.5 text-xs">
-                                    <input
-                                      type="radio"
-                                      name={`targeting-${article.id}`}
-                                      checked={draft.mode === 'targeted'}
-                                      onChange={() => handleChangeTargetingMode(article.id, 'targeted')}
-                                      className="accent-waldorf-sage-600"
-                                    />
-                                    目標班級
-                                  </label>
-                                </div>
-                                {draft.mode === 'targeted' && (
-                                  <div className="space-y-2 rounded-lg border border-waldorf-cream-200 bg-waldorf-cream-50/60 p-2">
-                                    <input
-                                      type="text"
-                                      value={classSearchByArticleId[article.id] || ''}
-                                      onChange={(event) => handleClassSearchChange(article.id, event.target.value)}
-                                      placeholder="搜尋班級"
-                                      className="w-full rounded border border-waldorf-cream-300 bg-white px-2 py-1 text-xs text-waldorf-clay-700"
-                                    />
-                                    <div className="max-h-28 space-y-1 overflow-y-auto">
-                                      {availableClasses
-                                        .filter((classItem) =>
-                                          classItem.name
-                                            .toLowerCase()
-                                            .includes((classSearchByArticleId[article.id] || '').trim().toLowerCase())
-                                        )
-                                        .map((classItem) => (
-                                          <label key={classItem.id} className="flex items-center gap-1.5 text-xs">
-                                            <input
-                                              type="checkbox"
-                                              checked={draft.classIds.includes(classItem.id)}
-                                              onChange={() => handleToggleTargetClass(article.id, classItem.id)}
-                                              disabled={isMutating}
-                                              className="accent-waldorf-sage-600"
-                                            />
-                                            {classItem.name}
-                                          </label>
-                                        ))}
-                                    </div>
-                                    {draft.classIds.length > 0 && (
-                                      <p className="text-[11px] text-waldorf-clay-500">已選 {draft.classIds.length} 個班級</p>
-                                    )}
-                                  </div>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => handleSaveTargeting(article)}
-                                  disabled={isMutating}
-                                  className="rounded border border-waldorf-cream-300 bg-white px-2 py-1 text-xs text-waldorf-clay-700 hover:bg-waldorf-cream-50 disabled:opacity-50"
-                                >
-                                  儲存班級設定
-                                </button>
+                          {draft.mode === 'targeted' && (
+                            <div className="w-full space-y-2 rounded-lg border border-waldorf-cream-200 bg-waldorf-cream-50/60 p-2">
+                              <input
+                                type="text"
+                                value={classSearchByArticleId[article.id] || ''}
+                                onChange={(event) => handleClassSearchChange(article.id, event.target.value)}
+                                placeholder="搜尋班級"
+                                className="w-full rounded border border-waldorf-cream-300 bg-white px-2 py-1 text-xs text-waldorf-clay-700"
+                              />
+                              <div className="max-h-28 space-y-1 overflow-y-auto">
+                                {availableClasses
+                                  .filter((classItem) =>
+                                    classItem.name
+                                      .toLowerCase()
+                                      .includes((classSearchByArticleId[article.id] || '').trim().toLowerCase())
+                                  )
+                                  .map((classItem) => (
+                                    <label key={classItem.id} className="flex items-center gap-1.5 text-xs">
+                                      <input
+                                        type="checkbox"
+                                        checked={draft.classIds.includes(classItem.id)}
+                                        onChange={() => handleToggleTargetClass(article.id, classItem.id)}
+                                        disabled={isMutating}
+                                        className="accent-waldorf-sage-600"
+                                      />
+                                      {classItem.name}
+                                    </label>
+                                  ))}
                               </div>
-                            )
-                          })()}
-                        </td>
-                        <td className="px-6 py-4 text-sm text-waldorf-clay-500 whitespace-nowrap">
-                          {article.editedAt ? new Date(article.editedAt).toLocaleString('zh-TW') : '-'}
-                        </td>
-                        <td className="px-6 py-4 text-right text-sm whitespace-nowrap">
-                          <div className="flex justify-end gap-3">
-                            <button
-                              type="button"
-                              onClick={() => handleEditArticle(article.id)}
-                              className="font-medium text-waldorf-peach-600 hover:text-waldorf-peach-700"
-                            >
-                              編輯
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveArticle(article.id)}
-                              className="font-medium text-waldorf-rose-600 hover:text-waldorf-rose-700"
-                            >
-                              移除
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                              {draft.classIds.length > 0 && (
+                                <p className="text-[11px] text-waldorf-clay-500">已選 {draft.classIds.length} 個班級</p>
+                              )}
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleSaveTargeting(article)}
+                            disabled={isMutating}
+                            className="rounded border border-waldorf-cream-300 bg-white px-2 py-1 text-xs text-waldorf-clay-700 hover:bg-waldorf-cream-50 disabled:opacity-50"
+                          >
+                            儲存班級設定
+                          </button>
+                        </div>
+                      </td>
+                      <td className="col-span-2 py-3 text-xs text-waldorf-clay-500 lg:px-4">
+                        {article.editedAt ? new Date(article.editedAt).toLocaleString('zh-TW') : '-'}
+                      </td>
+                      <td className="py-3 text-right whitespace-nowrap lg:pr-6">
+                        <div className="flex justify-end gap-3">
+                          <button
+                            type="button"
+                            onClick={() => handleEditArticle(article.id)}
+                            className="font-medium text-waldorf-peach-600 hover:text-waldorf-peach-700"
+                          >
+                            編輯
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveArticle(article.id)}
+                            disabled={isMutating}
+                            className="font-medium text-waldorf-rose-600 hover:text-waldorf-rose-700 disabled:opacity-50"
+                          >
+                            移除
+                          </button>
+                        </div>
+                      </td>
+                    </>
+                  )
+                }}
+              </SortableArticleTable>
             )}
           </section>
+
+          {orderStatus && (
+            <div
+              role={orderStatus === 'failed' ? 'alert' : 'status'}
+              className={`fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 whitespace-nowrap rounded-xl px-4 py-3 text-sm font-medium text-white shadow-lg ${
+                orderStatus === 'failed' ? 'bg-waldorf-rose-700' : 'pointer-events-none bg-waldorf-sage-700'
+              }`}
+            >
+              {orderStatus === 'failed' ? (
+                <>
+                  儲存失敗，已還原文章順序
+                  <button type="button" className="underline" onClick={() => setOrderStatus(null)}>關閉</button>
+                </>
+              ) : orderStatus === 'saving' ? '正在儲存文章順序…' : '文章順序已更新'}
+            </div>
+          )}
 
           {/* Publish & deliver */}
           {!isTemplate && (
