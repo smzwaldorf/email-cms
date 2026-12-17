@@ -12,6 +12,7 @@ import { memo, useMemo, useEffect, useRef } from 'react'
 import { useLoadingTimeout } from '@/components/LoadingTimeout'
 import { formatDate, formatViewCount } from '@/utils/formatters'
 import { SimpleEditor } from '@/components/tiptap-templates/simple/simple-editor'
+import '@fontsource/iansui/400.css'
 import './ArticleContent.css'
 
 interface ArticleContentProps {
@@ -109,7 +110,7 @@ function ArticleContentComponent({
   // 使用 useMemo 優化文章中繼資料，避免重複建立相同的 UI 結構
   const metadataSection = useMemo(
     () => (
-      <div className="flex items-center gap-4 text-sm text-waldorf-clay-600">
+      <div className="flex items-center gap-4 text-sm text-waldorf-clay-800">
         {author && <span>作者：{author}</span>}
         {createdAt && <span>{formatDate(createdAt)}</span>}
         {viewCount !== undefined && (
@@ -154,15 +155,15 @@ function ArticleContentComponent({
   }
 
   return (
-    <article className="h-full flex flex-col overflow-hidden">
+    <article className="reader-article h-full flex flex-col overflow-hidden">
       {/* 文章頭部 */}
-      <div className="px-6 py-4 border-b border-waldorf-cream-200 bg-waldorf-cream-50">
-        <h1 className="text-2xl font-bold text-waldorf-clay-800 mb-2">{title}</h1>
+      <div className="px-6 py-4 border-b border-waldorf-cream-200">
+        <h1 className="text-2xl md:text-3xl font-normal tracking-wide text-waldorf-clay-800 mb-2">{title}</h1>
         {metadataSection}
       </div>
 
       {/* 文章內容 */}
-      <div className="flex-1 overflow-y-auto px-6 py-4 bg-white">
+      <div className="flex-1 overflow-y-auto px-6 py-4">
         <div
           ref={contentRef}
           className="prose max-w-none text-waldorf-clay-700 leading-relaxed"

@@ -4,6 +4,34 @@
  * Includes task list styling to match TipTap editor appearance
  */
 
+/* One continuous wash behind the heading and scrolling article body. */
+.reader-article {
+  background:
+    linear-gradient(rgb(255 255 255 / 25%), rgb(255 255 255 / 25%)),
+    white url('../assets/shanhua-watercolor.jpg') center / 100% 100% no-repeat;
+}
+
+.reader-article .editor-content {
+  background-color: transparent;
+}
+
+.reader-article h1,
+.reader-article .editor-content .ProseMirror {
+  font-family: 'Iansui', 'BiauKaiTC', 'Kaiti TC', 'DFKai-SB', 'Noto Serif TC', serif;
+  line-break: strict;
+  overflow-wrap: anywhere;
+}
+
+.reader-article .editor-content .ProseMirror {
+  font-size: clamp(1.125rem, 1rem + 0.3vw, 1.25rem);
+  line-height: 1.8;
+  color: #3b322b;
+}
+
+.reader-article .ProseMirror > p + p {
+  margin-top: 0.55em;
+}
+
 /* Task List Container */
 .prose ul[data-type="taskList"] {
   list-style: none;
