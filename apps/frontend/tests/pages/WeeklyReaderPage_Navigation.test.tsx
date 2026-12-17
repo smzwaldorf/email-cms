@@ -56,6 +56,9 @@ vi.mock('@/components/LoadingTimeout', () => ({ useLoadingTimeout: () => ({ isTi
 // Mock dependencies
 vi.mock('@/hooks/useFetchWeekly')
 vi.mock('@/hooks/useFetchArticle')
+vi.mock('@/hooks/useReadStatus', () => ({
+  useReadStatus: () => ({ readArticleIds: new Set(), markAsRead: vi.fn() }),
+}))
 vi.mock('@/services/PermissionService', () => ({
   default: {
     canEditArticle: vi.fn(),
@@ -186,6 +189,61 @@ describe('WeeklyReaderPage Navigation', () => {
       </MemoryRouter>
     )
   }
+
+  const startMobileGesture = async () => {
+    renderPage()
+    await screen.findByText('編輯文章')
+    const [, content] = screen.getAllByTestId('article-content') // Desktop, then mobile.
+    const point = (clientX: number, clientY: number) => ({ clientX, clientY })
+    const start = () => fireEvent.touchStart(content, { touches: [point(200, 400)] })
+    start()
+    return {
+      page: content.parentElement!,
+      start,
+      move: (x: number, y: number) =>
+        fireEvent.touchMove(content, { touches: [point(x, y)], cancelable: true }),
+      end: (x: number, y: number) =>
+        fireEvent.touchEnd(content, { changedTouches: [point(x, y)] }),
+      cancel: () => fireEvent.touchCancel(content),
+    }
+  }
+
+  it('keeps vertical scrolling native even when the finger later drifts sideways', async () => {
+    const { page, move, end } = await startMobileGesture()
+    expect(move(195, 401)).toBe(true) // Ignore small initial jitter.
+    expect(page.style.transform).toBe('translateX(0px)')
+    expect(move(196, 370)).toBe(true)
+    expect(move(100, 350)).toBe(true)
+    expect(page.style.transform).toBe('translateX(0px)')
+    end(100, 350)
+    expect(mockNavigate).not.toHaveBeenCalled()
+  })
+
+  it('prevents vertical scrolling after a horizontal swipe starts and advances once', async () => {
+    const { page, move, end } = await startMobileGesture()
+    expect(move(180, 396)).toBe(false) // Native scrolling was prevented.
+    expect(move(140, 250)).toBe(false)
+    expect(page.style.transform).toBe('translateX(-60px)')
+    end(140, 250)
+    expect(page.style.transform).toBe('translateX(0px)')
+    expect(mockNavigate).toHaveBeenCalledTimes(1)
+    expect(mockSetCurrentArticle).toHaveBeenCalledWith('article-2', 2)
+  })
+
+  it('resets canceled and short swipes before the next scroll', async () => {
+    const { page, start, move, end, cancel } = await startMobileGesture()
+    move(100, 400)
+    cancel()
+    expect(page.style.transform).toBe('translateX(0px)')
+    start()
+    move(180, 401)
+    end(180, 401)
+    expect(page.style.transform).toBe('translateX(0px)')
+    start()
+    expect(move(201, 450)).toBe(true)
+    end(120, 450)
+    expect(mockNavigate).not.toHaveBeenCalled()
+  })
 
   it('should hide navigation when entering edit mode', async () => {
     renderPage()

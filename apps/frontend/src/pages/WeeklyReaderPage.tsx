@@ -4,7 +4,7 @@
  * 包含編輯權限檢查 - 只有admin和該類別的教師可編輯
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { useNavigation } from '@/context/NavigationContext'
 import { useAuth } from '@/context/AuthContext'
@@ -113,7 +113,12 @@ export function WeeklyReaderPage() {
     currentNewsletterId // Pass context for correct newsletter resolution on shared articles
   )
 
-  const touchStartX = useRef<number | null>(null)
+  const mobileReader = useRef<HTMLDivElement>(null)
+  const gesture = useRef<{
+    startX: number
+    startY: number
+    axis: 'pending' | 'horizontal' | 'vertical'
+  } | null>(null)
   const [dragOffset, setDragOffset] = useState(0)
   const [isAnimating, setIsAnimating] = useState(false)
   const [isEditMode, setIsEditMode] = useState(false)
@@ -465,47 +470,68 @@ export function WeeklyReaderPage() {
     )
   }
 
-  // 處理觸摸開始 - 記錄起始位置並開始拖曳
-  const handleTouchStart = (e: React.TouchEvent) => {
-    touchStartX.current = e.touches[0].clientX
-    setIsAnimating(false)
-  }
-
-  // 處理觸摸移動 - 提供即時拖曳反饋
-  const handleTouchMove = (e: React.TouchEvent) => {
-    if (touchStartX.current === null) return
-
-    const touchCurrentX = e.touches[0].clientX
-    const offset = touchCurrentX - touchStartX.current
-    setDragOffset(offset)
-  }
-
-  // 處理觸摸結束 - 檢測滑動方向並執行導航或復位
-  const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartX.current === null) return
-
-    const touchEndX = e.changedTouches[0].clientX
-    const distance = touchStartX.current - touchEndX
-    const minSwipeDistance = 30 // 最小滑動距離
-
-    setIsAnimating(true)
-
-    // 向右滑動（距離為負） - 上一篇
-    if (distance < -minSwipeDistance && canGoPrevious) {
+  const resetGesture = useCallback(() => {
+    if (gesture.current?.axis === 'horizontal') {
+      setIsAnimating(true)
       setDragOffset(0)
-      handlePrevious()
     }
-    // 向左滑動（距離為正） - 下一篇
-    else if (distance > minSwipeDistance && canGoNext) {
-      setDragOffset(0)
+    gesture.current = null
+  }, [])
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (isEditMode || e.touches.length !== 1) {
+      resetGesture()
+      return
+    }
+
+    const { clientX, clientY } = e.touches[0]
+    gesture.current = { startX: clientX, startY: clientY, axis: 'pending' }
+  }
+
+  useEffect(() => {
+    const reader = mobileReader.current
+    if (!reader || isEditMode) return
+
+    const handleTouchMove = (e: TouchEvent) => {
+      const current = gesture.current
+      if (!current || current.axis === 'vertical') return
+      if (e.touches.length !== 1 || !e.cancelable) {
+        resetGesture()
+        return
+      }
+
+      const dx = e.touches[0].clientX - current.startX
+      if (current.axis === 'pending') {
+        const dy = e.touches[0].clientY - current.startY
+        const axisThreshold = 8
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < axisThreshold) return
+        current.axis = Math.abs(dx) > Math.abs(dy) ? 'horizontal' : 'vertical'
+      }
+
+      if (current.axis === 'horizontal') {
+        e.preventDefault()
+        setIsAnimating(false)
+        setDragOffset(dx)
+      }
+    }
+
+    // React's passive touchmove listener cannot stop native scrolling during a swipe.
+    reader.addEventListener('touchmove', handleTouchMove, { passive: false })
+    return () => reader.removeEventListener('touchmove', handleTouchMove)
+  }, [isEditMode, isLoadingTimedOut, weeklyError, resetGesture])
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const current = gesture.current
+    resetGesture()
+    if (current?.axis !== 'horizontal') return
+
+    const dx = e.changedTouches[0].clientX - current.startX
+    const minSwipeDistance = 30
+    if (dx > minSwipeDistance && canGoPrevious) {
+      handlePrevious()
+    } else if (dx < -minSwipeDistance && canGoNext) {
       handleNext()
     }
-    // 復位到原位
-    else {
-      setDragOffset(0)
-    }
-
-    touchStartX.current = null
   }
 
   // Handle loading timeout (show error if loading > 3 seconds)
@@ -662,9 +688,10 @@ export function WeeklyReaderPage() {
       {/* 行動版：頁面式滑動 */}
       <div
         className="md:hidden h-full flex flex-col overflow-hidden"
+        ref={mobileReader}
         onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={resetGesture}
       >
         {/* Header: 編輯按鈕 + 使用者菜單 - 行動版 */}
         {!isEditMode && article && (
